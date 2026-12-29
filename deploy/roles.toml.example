@@ -1,0 +1,27 @@
+# Peekaboo role grants, installed to /etc/peekaboo/roles.toml.
+# Edited by root only; Peekaboo reads it as the peekaboo user (root:peekaboo 0640).
+# Default deny: a login with no grant below cannot see any game.
+#
+# Roles, lowest to highest: viewer < moderator < operator < owner.
+# game = "*" is only valid with role = "owner" and grants every game plus
+# global audit and backups.
+
+[[grant]]
+login = "alice@example.com"
+game = "*"
+role = "owner"
+
+[[grant]]
+login = "bob@example.com"
+game = "example-game"
+role = "operator"
+
+[[grant]]
+login = "carol@example.com"
+game = "example-game"
+role = "moderator"
+
+[[grant]]
+login = "dave@example.com"
+game = "example-game"
+role = "viewer"

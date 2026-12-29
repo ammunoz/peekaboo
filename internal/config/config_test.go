@@ -1,0 +1,150 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseConfigAndDefaults(t *testing.T) {
+	cfg, err := Parse([]byte(`
+tailscale_host = "vps.example.ts.net:8443"
+[listen]
+admin = "127.0.0.1:9787"
+[db]
+path = "/tmp/peekaboo-test.db"
+[games.minimal-game]
+web_origins = ["https://game.example"]
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Listen.Agent != "127.0.0.1:8788" || cfg.Listen.Ingest != "127.0.0.1:8789" {
+		t.Fatalf("default listeners not applied: %+v", cfg.Listen)
+	}
+	if cfg.Retention.RawDays != 90 || cfg.Backup.KeepDaily != 14 {
+		t.Fatalf("defaults not applied: %+v %+v", cfg.Retention, cfg.Backup)
+	}
+	if cfg.RolesFile != DefaultRolesFile {
+		t.Fatalf("roles file = %q", cfg.RolesFile)
+	}
+}
+
+func TestConfigValidationRejectsBadGameID(t *testing.T) {
+	_, err := Parse([]byte(`
+dev = true
+[games.Bad_ID]
+web_origins = []
+`))
+	if err == nil || !strings.Contains(err.Error(), "invalid game id") {
+		t.Fatalf("got %v, want invalid game id error", err)
+	}
+}
+
+func TestConfigRequiresTailscaleHostOutsideDev(t *testing.T) {
+	if _, err := Parse([]byte(`dev = false`)); err == nil {
+		t.Fatal("expected error without tailscale_host")
+	}
+}
+
+func TestConfigDevTableGrants(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[dev]
+grants = ["alice:owner", "bob:viewer@minimal-game"]
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !cfg.Dev {
+		t.Fatal("dev table should enable dev mode")
+	}
+	if len(cfg.DevCfg.Grants) != 2 {
+		t.Fatalf("dev grants = %v", cfg.DevCfg.Grants)
+	}
+	gs, err := ParseDevGrants(cfg.DevCfg.Grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gs.EffectiveRole("bob", "minimal-game") != RoleViewer {
+		t.Fatalf("bob role = %q", gs.EffectiveRole("bob", "minimal-game"))
+	}
+}
+
+func TestScriptDevConfigLoads(t *testing.T) {
+	cfg, err := Load("../../scripts/dev.toml")
+	if err != nil {
+		t.Fatalf("load scripts/dev.toml: %v", err)
+	}
+	if !cfg.Dev || cfg.Listen.Admin != "127.0.0.1:8787" || cfg.DB.Path != "/tmp/peekaboo-dev/peekaboo-dev.db" {
+		t.Fatalf("dev config = %+v", cfg)
+	}
+}
+
+func TestRolesParsingAndEffectiveRole(t *testing.T) {
+	grants, err := ParseRoles([]byte(`
+[[grant]]
+login = "alice@example.com"
+game = "*"
+role = "owner"
+
+[[grant]]
+login = "bob@example.com"
+game = "minimal-game"
+role = "viewer"
+
+[[grant]]
+login = "bob@example.com"
+game = "minimal-game"
+role = "operator"
+
+[[grant]]
+login = "carol@example.com"
+game = "minimal-game"
+role = "moderator"
+`))
+	if err != nil {
+		t.Fatalf("ParseRoles: %v", err)
+	}
+	if got := grants.EffectiveRole("alice@example.com", "anything"); got != RoleOwner {
+		t.Fatalf("owner effective role = %q", got)
+	}
+	if got := grants.EffectiveRole("bob@example.com", "minimal-game"); got != RoleOperator {
+		t.Fatalf("bob effective role = %q, want operator (highest)", got)
+	}
+	if got := grants.EffectiveRole("bob@example.com", "other-game"); got != "" {
+		t.Fatalf("bob other game = %q, want none", got)
+	}
+	if got := grants.EffectiveRole("carol@example.com", "minimal-game"); got != RoleModerator {
+		t.Fatalf("carol role = %q", got)
+	}
+	if grants.CanRead("unknown", "minimal-game") {
+		t.Fatal("default deny failed")
+	}
+}
+
+func TestRolesWildcardOnlyOwner(t *testing.T) {
+	_, err := ParseRoles([]byte(`
+[[grant]]
+login = "bob"
+game = "*"
+role = "operator"
+`))
+	if err == nil || !strings.Contains(err.Error(), "only allowed with role owner") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestParseDevGrants(t *testing.T) {
+	gs, err := ParseDevGrants([]string{"alice@example.com:owner", "bob:moderator@minimal-game"})
+	if err != nil {
+		t.Fatalf("ParseDevGrants: %v", err)
+	}
+	if got := gs.EffectiveRole("alice@example.com", "x"); got != RoleOwner {
+		t.Fatalf("alice role = %q", got)
+	}
+	if got := gs.EffectiveRole("bob", "minimal-game"); got != RoleModerator {
+		t.Fatalf("bob role = %q", got)
+	}
+	if _, err := ParseDevGrants([]string{"bob:viewer"}); err == nil {
+		t.Fatal("expected error for wildcard non-owner")
+	}
+}

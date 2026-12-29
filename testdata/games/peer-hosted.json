@@ -1,0 +1,14 @@
+{
+  "manifest_version": 1,
+  "game_id": "peer-arena",
+  "display_name": "Peer Arena",
+  "capabilities": [],
+  "player_identity": "seat",
+  "client": {
+    "consent": {"analytics": "opt_out", "diagnostics": "opt_out"},
+    "screens": ["menu", "lobby", "game"],
+    "funnel": ["opened", "joined", "started", "finished"],
+    "events": []
+  },
+  "reports": []
+}

@@ -1,0 +1,42 @@
+[Unit]
+Description=Peekaboo daily backup
+After=peekaboo.service
+
+[Service]
+Type=oneshot
+User=peekaboo
+Group=peekaboo
+ExecStart=/opt/peekaboo/bin/peekaboo backup --config /etc/peekaboo/peekaboo.toml
+
+# Same hardening as peekaboo.service.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+ReadWritePaths=/var/lib/peekaboo /var/backups/peekaboo
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 ::1
+
+MemoryAccounting=yes
+MemoryHigh=96M
+MemoryMax=128M
+CPUQuota=25%
+TasksMax=64
+LimitNOFILE=1024

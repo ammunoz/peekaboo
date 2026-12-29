@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Peekaboo backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=peekaboo-backup.service
+
+[Install]
+WantedBy=timers.target

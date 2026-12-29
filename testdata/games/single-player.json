@@ -1,0 +1,22 @@
+{
+  "manifest_version": 1,
+  "game_id": "solo-puzzle",
+  "display_name": "Solo Puzzle",
+  "capabilities": [],
+  "player_identity": "seat",
+  "client": {
+    "consent": {"analytics": "opt_in", "diagnostics": "opt_out"},
+    "screens": ["menu", "puzzle", "results"],
+    "funnel": ["opened", "started", "finished"],
+    "events": [
+      {
+        "name": "game.hint_used",
+        "version": 1,
+        "props": {
+          "level": {"type": "int"}
+        }
+      }
+    ]
+  },
+  "reports": []
+}

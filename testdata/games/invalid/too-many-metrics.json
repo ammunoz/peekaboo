@@ -1,0 +1,729 @@
+{
+  "manifest_version": 1,
+  "game_id": "invalid-case",
+  "display_name": "Invalid Case",
+  "capabilities": [
+    "players"
+  ],
+  "player_identity": "seat",
+  "activities": [
+    {
+      "id": "gather",
+      "label": "Gather",
+      "rules_version": "gather-1",
+      "score_direction": "higher"
+    }
+  ],
+  "events": [
+    {
+      "name": "game.powerup",
+      "version": 1,
+      "props": {
+        "kind": {
+          "type": "enum",
+          "values": [
+            "speed",
+            "shield"
+          ]
+        }
+      }
+    }
+  ],
+  "room_fields": {
+    "phase": {
+      "type": "enum",
+      "values": [
+        "waiting",
+        "playing"
+      ]
+    }
+  },
+  "player_fields": {
+    "seat": {
+      "type": "string",
+      "max_len": 4
+    }
+  },
+  "commands": [
+    {
+      "name": "set_next",
+      "label": "Force next",
+      "scope": "room",
+      "role": "operator",
+      "danger": "low",
+      "timeout_ms": 5000,
+      "args": {
+        "activity": {
+          "type": "enum",
+          "values": [
+            "gather"
+          ]
+        }
+      }
+    }
+  ],
+  "standard_commands": [
+    "kick",
+    "message"
+  ],
+  "client": {
+    "consent": {
+      "analytics": "opt_in",
+      "diagnostics": "opt_out"
+    },
+    "screens": [
+      "menu"
+    ],
+    "funnel": [
+      "opened"
+    ]
+  },
+  "reports": [],
+  "metrics": [
+    {
+      "key": "m.0",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.1",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.2",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.3",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.4",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.5",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.6",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.7",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.8",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.9",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.10",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.11",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.12",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.13",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.14",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.15",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.16",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.17",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.18",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.19",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.20",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.21",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.22",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.23",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.24",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.25",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.26",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.27",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.28",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.29",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.30",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.31",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.32",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.33",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.34",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.35",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.36",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.37",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.38",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.39",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.40",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.41",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.42",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.43",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.44",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.45",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.46",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.47",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.48",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.49",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.50",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.51",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.52",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.53",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.54",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.55",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.56",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.57",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.58",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.59",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.60",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.61",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.62",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.63",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.64",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.65",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.66",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.67",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.68",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.69",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.70",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.71",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.72",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.73",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.74",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.75",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.76",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.77",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.78",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.79",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.80",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.81",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.82",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.83",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.84",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.85",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.86",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.87",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.88",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.89",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.90",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.91",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.92",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.93",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.94",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.95",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.96",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.97",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.98",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.99",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.100",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.101",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.102",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.103",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.104",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.105",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.106",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.107",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.108",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.109",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.110",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.111",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.112",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.113",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.114",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.115",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.116",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.117",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.118",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.119",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.120",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.121",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.122",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.123",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.124",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.125",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.126",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.127",
+      "label": "M",
+      "unit": "count"
+    },
+    {
+      "key": "m.128",
+      "label": "M",
+      "unit": "count"
+    }
+  ]
+}

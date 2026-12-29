@@ -1,0 +1,59 @@
+[Unit]
+Description=Peekaboo LiveOps dashboard
+After=network.target
+# Deliberately no After=/Requires=/Wants= on any game server unit.
+# Peekaboo observes games over loopback and never manages their units.
+
+[Service]
+Type=simple
+User=peekaboo
+Group=peekaboo
+ExecStart=/opt/peekaboo/bin/peekaboo serve --config /etc/peekaboo/peekaboo.toml
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+KillSignal=SIGTERM
+KillMode=mixed
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+ReadWritePaths=/var/lib/peekaboo /var/backups/peekaboo
+RuntimeDirectory=peekaboo
+RuntimeDirectoryMode=0700
+
+# Loopback only: Tailscale Serve reaches the admin listener, game servers on
+# this host reach the agent listener, and Caddy reaches the ingest listener.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 ::1
+
+# Resource budget: Peekaboo (128M max) + peekaboo-ctl (32M max) ~ 160M.
+MemoryAccounting=yes
+MemoryHigh=96M
+MemoryMax=128M
+CPUQuota=25%
+TasksMax=64
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

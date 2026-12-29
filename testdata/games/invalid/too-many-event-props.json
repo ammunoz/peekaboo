@@ -1,0 +1,126 @@
+{
+  "manifest_version": 1,
+  "game_id": "invalid-case",
+  "display_name": "Invalid Case",
+  "capabilities": [
+    "players"
+  ],
+  "player_identity": "seat",
+  "activities": [
+    {
+      "id": "gather",
+      "label": "Gather",
+      "rules_version": "gather-1",
+      "score_direction": "higher"
+    }
+  ],
+  "events": [
+    {
+      "name": "game.powerup",
+      "version": 1,
+      "props": {
+        "p0": {
+          "type": "int"
+        },
+        "p1": {
+          "type": "int"
+        },
+        "p2": {
+          "type": "int"
+        },
+        "p3": {
+          "type": "int"
+        },
+        "p4": {
+          "type": "int"
+        },
+        "p5": {
+          "type": "int"
+        },
+        "p6": {
+          "type": "int"
+        },
+        "p7": {
+          "type": "int"
+        },
+        "p8": {
+          "type": "int"
+        },
+        "p9": {
+          "type": "int"
+        },
+        "p10": {
+          "type": "int"
+        },
+        "p11": {
+          "type": "int"
+        },
+        "p12": {
+          "type": "int"
+        },
+        "p13": {
+          "type": "int"
+        },
+        "p14": {
+          "type": "int"
+        },
+        "p15": {
+          "type": "int"
+        },
+        "p16": {
+          "type": "int"
+        }
+      }
+    }
+  ],
+  "room_fields": {
+    "phase": {
+      "type": "enum",
+      "values": [
+        "waiting",
+        "playing"
+      ]
+    }
+  },
+  "player_fields": {
+    "seat": {
+      "type": "string",
+      "max_len": 4
+    }
+  },
+  "commands": [
+    {
+      "name": "set_next",
+      "label": "Force next",
+      "scope": "room",
+      "role": "operator",
+      "danger": "low",
+      "timeout_ms": 5000,
+      "args": {
+        "activity": {
+          "type": "enum",
+          "values": [
+            "gather"
+          ]
+        }
+      }
+    }
+  ],
+  "standard_commands": [
+    "kick",
+    "message"
+  ],
+  "client": {
+    "consent": {
+      "analytics": "opt_in",
+      "diagnostics": "opt_out"
+    },
+    "screens": [
+      "menu"
+    ],
+    "funnel": [
+      "opened"
+    ]
+  },
+  "reports": []
+}

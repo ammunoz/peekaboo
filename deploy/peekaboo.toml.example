@@ -1,0 +1,35 @@
+# Peekaboo production configuration.
+# Installed to /etc/peekaboo/peekaboo.toml (root:peekaboo 0640).
+# deploy/install.sh only substitutes tailscale_host when creating a new file;
+# it never overwrites an existing /etc/peekaboo/peekaboo.toml.
+
+dev = false
+
+# Exact Host the browser sends through Tailscale Serve: <node>.<tailnet>.ts.net:8443
+# (no scheme, no path). Requests with any other Host are refused with 403.
+tailscale_host = "vps.example.ts.net:8443"
+
+# Roles file; this default is shown for completeness.
+roles_file = "/etc/peekaboo/roles.toml"
+
+[listen]
+# All three listeners are loopback only. Never bind them to 0.0.0.0.
+admin = "127.0.0.1:8787"
+agent = "127.0.0.1:8788"
+ingest = "127.0.0.1:8789"
+
+[db]
+path = "/var/lib/peekaboo/peekaboo.db"
+
+[retention]
+# Raw events, samples and rounds are kept this many days; aggregates stay forever.
+raw_days = 90
+
+[backup]
+dir = "/var/backups/peekaboo"
+keep_daily = 14
+
+[games.example-game]
+# Cross-origin web builds only. Same-origin builds need nothing here.
+# Example: web_origins = ["https://game.example"]
+web_origins = []

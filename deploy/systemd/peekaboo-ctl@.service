@@ -1,0 +1,48 @@
+[Unit]
+Description=Peekaboo root helper (%i)
+After=local-fs.target
+Documentation=man:systemd.service(5)
+
+[Service]
+Type=simple
+User=root
+Group=root
+# @PEEKABOO_UID@ is replaced with the numeric uid of the peekaboo user by
+# deploy/install.sh when the unit is installed.
+ExecStart=/opt/peekaboo/bin/peekaboo-ctl serve --socket /run/peekaboo-ctl/control.sock --adapters-dir /etc/peekaboo/adapters.d --allow-uid @PEEKABOO_UID@
+Restart=no
+StandardOutput=journal
+StandardError=journal
+
+# Hardening: the helper is root, but it only accepts requests from the
+# peekaboo uid over the Unix socket and runs fixed adapter argv (no shell).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+IPAddressDeny=any
+
+# /run/peekaboo-ctl is the socket directory. deploy/install.sh rewrites
+# /etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf with
+# every adapter's hold_file/native_lock directory and writable_paths.
+ReadWritePaths=/run/peekaboo-ctl
+
+MemoryAccounting=yes
+MemoryMax=32M
+CPUQuota=10%
+TasksMax=32
+LimitNOFILE=512

@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "game_id": "minimal-game",
+  "sent_at": 1766966400000,
+  "records": [
+    {
+      "record_id": "00112233445566778899aabbccddeeff",
+      "type": "screen_view",
+      "time": 1766966398000,
+      "game_id": "minimal-game",
+      "server_id": "client",
+      "context": {
+        "game_version": "0.1.0",
+        "platform": "linux",
+        "app_run_id": "ffeeddccbbaa99887766554433221100",
+        "install_id": "0123456789abcdef0123456789abcdef",
+        "room_id": null,
+        "match_id": null,
+        "round": null
+      },
+      "data": { "screen": "lobby" }
+    },
+    {
+      "record_id": "ffeeddccbbaa99887766554433221101",
+      "type": "game.powerup",
+      "time": 1766966398500,
+      "game_id": "minimal-game",
+      "server_id": "client",
+      "context": {
+        "game_version": "0.1.0",
+        "platform": "linux",
+        "app_run_id": "ffeeddccbbaa99887766554433221100",
+        "install_id": "0123456789abcdef0123456789abcdef",
+        "room_id": null,
+        "match_id": "m_9f8e7d",
+        "round": 0
+      },
+      "data": { "kind": "speed" }
+    },
+    {
+      "record_id": "ffeeddccbbaa99887766554433221102",
+      "type": "load_time",
+      "time": 1766966398600,
+      "game_id": "minimal-game",
+      "server_id": "client",
+      "context": {
+        "game_version": "0.1.0",
+        "platform": "linux",
+        "app_run_id": "ffeeddccbbaa99887766554433221100",
+        "install_id": "0123456789abcdef0123456789abcdef",
+        "room_id": null,
+        "match_id": null,
+        "round": null
+      },
+      "data": { "stage": "lobby", "ms": 420 }
+    }
+  ]
+}

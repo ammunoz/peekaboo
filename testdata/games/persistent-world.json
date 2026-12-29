@@ -1,0 +1,47 @@
+{
+  "manifest_version": 1,
+  "game_id": "persistent-world",
+  "display_name": "Persistent World",
+  "capabilities": ["players", "scores", "custom_events"],
+  "player_identity": "persistent",
+  "labels": {"activity": "Trade"},
+  "activities": [
+    {
+      "id": "fishing",
+      "label": "Fishing",
+      "rules_version": "fishing-1",
+      "score_direction": "higher",
+      "stats": [
+        {"key": "released", "label": "Released", "type": "flag"}
+      ]
+    }
+  ],
+  "round_flags": [],
+  "metrics": [
+    {"key": "world.online", "label": "Players online", "unit": "count"}
+  ],
+  "events": [
+    {
+      "name": "game.trade",
+      "version": 1,
+      "props": {
+        "item": {"type": "string", "max_len": 32},
+        "quantity": {"type": "int"}
+      }
+    }
+  ],
+  "room_fields": {},
+  "player_fields": {
+    "zone": {"type": "string", "max_len": 32},
+    "level": {"type": "int"}
+  },
+  "commands": [],
+  "standard_commands": ["message", "drain", "maintenance"],
+  "client": {
+    "consent": {"analytics": "opt_out", "diagnostics": "opt_out"},
+    "screens": ["login", "world"],
+    "funnel": ["opened", "entered_world"],
+    "events": []
+  },
+  "reports": []
+}

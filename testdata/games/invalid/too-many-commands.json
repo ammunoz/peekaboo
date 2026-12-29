@@ -1,0 +1,264 @@
+{
+  "manifest_version": 1,
+  "game_id": "invalid-case",
+  "display_name": "Invalid Case",
+  "capabilities": [
+    "players"
+  ],
+  "player_identity": "seat",
+  "activities": [
+    {
+      "id": "gather",
+      "label": "Gather",
+      "rules_version": "gather-1",
+      "score_direction": "higher"
+    }
+  ],
+  "events": [
+    {
+      "name": "game.powerup",
+      "version": 1,
+      "props": {
+        "kind": {
+          "type": "enum",
+          "values": [
+            "speed",
+            "shield"
+          ]
+        }
+      }
+    }
+  ],
+  "room_fields": {
+    "phase": {
+      "type": "enum",
+      "values": [
+        "waiting",
+        "playing"
+      ]
+    }
+  },
+  "player_fields": {
+    "seat": {
+      "type": "string",
+      "max_len": 4
+    }
+  },
+  "commands": [
+    {
+      "name": "c0",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c1",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c2",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c3",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c4",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c5",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c6",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c7",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c8",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c9",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c10",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c11",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c12",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c13",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c14",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c15",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c16",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c17",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c18",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c19",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c20",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c21",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c22",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c23",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c24",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c25",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c26",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c27",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c28",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c29",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c30",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c31",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    },
+    {
+      "name": "c32",
+      "label": "C",
+      "scope": "server",
+      "role": "operator"
+    }
+  ],
+  "standard_commands": [
+    "kick",
+    "message"
+  ],
+  "client": {
+    "consent": {
+      "analytics": "opt_in",
+      "diagnostics": "opt_out"
+    },
+    "screens": [
+      "menu"
+    ],
+    "funnel": [
+      "opened"
+    ]
+  },
+  "reports": []
+}

@@ -1,0 +1,65 @@
+{
+  "manifest_version": 1,
+  "game_id": "arena-shooter",
+  "display_name": "Arena Shooter",
+  "capabilities": ["rooms", "players", "matches", "scores", "participation", "custom_events", "commands"],
+  "player_identity": "seat",
+  "labels": {"room": "Match room", "activity": "Mode"},
+  "activities": [
+    {
+      "id": "deathmatch",
+      "label": "Deathmatch",
+      "rules_version": "dm-1",
+      "score_direction": "higher",
+      "stats": [
+        {"key": "kills", "label": "Kills", "type": "int"},
+        {"key": "deaths", "label": "Deaths", "type": "int"},
+        {"key": "accuracy", "label": "Accuracy", "type": "float"}
+      ]
+    }
+  ],
+  "round_flags": [
+    {"key": "overtime", "label": "Overtime"}
+  ],
+  "metrics": [
+    {"key": "tick_ms.p95", "label": "Server tick p95", "unit": "ms"}
+  ],
+  "events": [
+    {
+      "name": "game.weapon_pickup",
+      "version": 1,
+      "props": {
+        "weapon": {"type": "enum", "values": ["rifle", "shotgun", "pistol"]}
+      }
+    }
+  ],
+  "room_fields": {
+    "map": {"type": "enum", "values": ["dock", "foundry", "orbital"]},
+    "score_limit": {"type": "int"}
+  },
+  "player_fields": {
+    "team": {"type": "enum", "values": ["red", "blue"]},
+    "hp": {"type": "int"}
+  },
+  "commands": [
+    {
+      "name": "set_map",
+      "label": "Change map",
+      "scope": "server",
+      "role": "operator",
+      "danger": "medium",
+      "timeout_ms": 3000,
+      "args": {
+        "map": {"type": "enum", "values": ["dock", "foundry", "orbital"]}
+      }
+    }
+  ],
+  "standard_commands": ["kick", "message", "close_room", "end_round", "drain", "maintenance"],
+  "client": {
+    "consent": {"analytics": "opt_out", "diagnostics": "opt_out"},
+    "screens": ["menu", "lobby", "match"],
+    "funnel": ["opened", "joined", "started"],
+    "events": []
+  },
+  "reports": []
+}

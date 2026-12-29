@@ -1,0 +1,18 @@
+# Peekaboo admin listener guard.
+#
+# Tailscale Serve runs as root (uid 0) and connects to 127.0.0.1:8787 itself.
+# Any other local uid (a game server user, a compromised game process, or any
+# login shell) must not be able to reach the admin listener directly and forge
+# Tailscale-User-Login. Loopback output from non-root uids to tcp/8787 is
+# rejected; root (tailscaled / tailscale serve) is allowed.
+#
+# Load with: nft -f /etc/nftables.d/peekaboo.nft
+# Persist by including it from /etc/nftables.conf:
+#   include "/etc/nftables.d/*.nft"
+
+table inet peekaboo {
+	chain out {
+		type filter hook output priority 0; policy accept;
+		oifname "lo" tcp dport 8787 meta skuid != 0 reject
+	}
+}

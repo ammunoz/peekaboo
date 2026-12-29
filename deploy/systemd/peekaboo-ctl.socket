@@ -1,0 +1,18 @@
+[Unit]
+Description=Peekaboo root helper socket
+Requires=systemd-tmpfiles-setup.service
+After=systemd-tmpfiles-setup.service
+
+[Socket]
+ListenStream=/run/peekaboo-ctl/control.sock
+SocketMode=0660
+SocketGroup=peekaboo
+SocketUser=root
+DirectoryMode=0750
+Accept=no
+# Accept=no starts one daemon instance, the template instance "main".
+Service=peekaboo-ctl@main.service
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

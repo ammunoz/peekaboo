@@ -1,0 +1,134 @@
+[
+  {
+    "file": "bad-manifest-version.json",
+    "pointer": "manifest_version"
+  },
+  {
+    "file": "bad-game-id.json",
+    "pointer": "game_id"
+  },
+  {
+    "file": "missing-game-id.json",
+    "pointer": "game_id"
+  },
+  {
+    "file": "unknown-top-level.json",
+    "pointer": "foo"
+  },
+  {
+    "file": "capabilities-not-array.json",
+    "pointer": "capabilities"
+  },
+  {
+    "file": "bad-capability.json",
+    "pointer": "capabilities.1"
+  },
+  {
+    "file": "duplicate-capability.json",
+    "pointer": "capabilities.1"
+  },
+  {
+    "file": "participation-without-matches.json",
+    "pointer": "capabilities"
+  },
+  {
+    "file": "participation-without-players.json",
+    "pointer": "capabilities"
+  },
+  {
+    "file": "bad-field-type.json",
+    "pointer": "player_fields.seat.type"
+  },
+  {
+    "file": "string-missing-max-len.json",
+    "pointer": "player_fields.seat.max_len"
+  },
+  {
+    "file": "enum-missing-values.json",
+    "pointer": "room_fields.phase.values"
+  },
+  {
+    "file": "reserved-player-field.json",
+    "pointer": "player_fields.name"
+  },
+  {
+    "file": "reserved-event-prop.json",
+    "pointer": "events.0.props.ip"
+  },
+  {
+    "file": "reserved-command-arg.json",
+    "pointer": "commands.0.args.token"
+  },
+  {
+    "file": "too-many-room-fields.json",
+    "pointer": "room_fields"
+  },
+  {
+    "file": "too-many-player-fields.json",
+    "pointer": "player_fields"
+  },
+  {
+    "file": "too-many-event-props.json",
+    "pointer": "events.0.props"
+  },
+  {
+    "file": "too-many-metrics.json",
+    "pointer": "metrics"
+  },
+  {
+    "file": "too-many-commands.json",
+    "pointer": "commands"
+  },
+  {
+    "file": "event-name-prefix.json",
+    "pointer": "events.0.name"
+  },
+  {
+    "file": "duplicate-activity-id.json",
+    "pointer": "activities.1.id"
+  },
+  {
+    "file": "bad-activity-stat-type.json",
+    "pointer": "activities.0.stats.0.type"
+  },
+  {
+    "file": "bad-command-scope.json",
+    "pointer": "commands.0.scope"
+  },
+  {
+    "file": "bad-command-role.json",
+    "pointer": "commands.0.role"
+  },
+  {
+    "file": "bad-standard-command.json",
+    "pointer": "standard_commands.1"
+  },
+  {
+    "file": "duplicate-standard-command.json",
+    "pointer": "standard_commands.1"
+  },
+  {
+    "file": "client-missing-consent.json",
+    "pointer": "client.consent"
+  },
+  {
+    "file": "client-missing-analytics.json",
+    "pointer": "client.consent.analytics"
+  },
+  {
+    "file": "reports-not-array.json",
+    "pointer": "reports"
+  },
+  {
+    "file": "player-identity-invalid.json",
+    "pointer": "player_identity"
+  },
+  {
+    "file": "unknown-activity-field.json",
+    "pointer": "activities.0.color"
+  },
+  {
+    "file": "oversized.json",
+    "pointer": ""
+  }
+]

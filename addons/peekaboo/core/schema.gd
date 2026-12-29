@@ -1,0 +1,741 @@
+extends RefCounted
+
+# Manifest loading, defaults, limits, reserved keys and capability negotiation.
+# Mirrors internal/manifest for the addon side. Use via preload.
+
+const MAX_SIZE := 256 * 1024
+const RESERVED_KEYS := [
+	"name", "player_name", "display_name", "username", "code", "lobby_code",
+	"room_code", "ip", "ip_address", "address", "token", "session_token", "email",
+]
+const ALLOWED_CAPABILITIES := [
+	"rooms", "players", "matches", "scores", "participation", "custom_events", "commands",
+]
+const ALLOWED_STANDARD_COMMANDS := [
+	"kick", "message", "close_room", "end_round", "drain", "maintenance",
+]
+# Wire capability names offered in hello. Manifest `custom_events` maps to wire `events`.
+const WIRE_SUPPORTED := {
+	"core": 1, "gauges": 1, "events": 1, "commands": 1, "error_capture": 1,
+	"rooms": 1, "players": 1, "matches": 1, "scores": 1, "participation": 1,
+}
+const MAX_ROOM_FIELDS := 24
+const MAX_PLAYER_FIELDS := 16
+const MAX_EVENT_PROPS := 16
+const MAX_METRICS := 128
+const MAX_COMMANDS := 32
+const MAX_COMMAND_ARGS := 32
+const FIELD_TYPES := ["bool", "int", "float", "string", "enum"]
+const STAT_TYPES := ["bool", "int", "float", "string", "enum", "number", "flag"]
+
+static var _game_id_re: RegEx = null
+
+static func _game_id_regex() -> RegEx:
+	if _game_id_re == null:
+		_game_id_re = RegEx.new()
+		_game_id_re.compile("^[a-z][a-z0-9-]{1,31}$")
+	return _game_id_re
+
+static func is_reserved_key(key: String) -> bool:
+	return RESERVED_KEYS.has(key.to_lower())
+
+# Recursively find a reserved key in a payload. Returns "" when clean.
+static func find_reserved_key(value, path: String = "") -> String:
+	if typeof(value) == TYPE_DICTIONARY:
+		for k in value.keys():
+			var ks := str(k)
+			var p := ks if path.is_empty() else path + "." + ks
+			if is_reserved_key(ks):
+				return p
+			var found := find_reserved_key(value[k], p)
+			if not found.is_empty():
+				return found
+	elif typeof(value) == TYPE_ARRAY:
+		for i in range(value.size()):
+			var found := find_reserved_key(value[i], "%s.%d" % [path, i])
+			if not found.is_empty():
+				return found
+	return ""
+
+static func _is_int(v) -> bool:
+	if typeof(v) == TYPE_INT:
+		return true
+	if typeof(v) == TYPE_FLOAT:
+		return is_finite(v) and float(v) == floor(float(v))
+	return false
+
+static func _is_number(v) -> bool:
+	return typeof(v) == TYPE_INT or (typeof(v) == TYPE_FLOAT and is_finite(float(v)))
+
+static func _val_err(path: String, msg: String) -> Dictionary:
+	return {"ok": false, "path": path, "error": path + ": " + msg if not path.is_empty() else msg, "manifest": null}
+
+static func _join(path: String, key: String) -> String:
+	return key if path.is_empty() else path + "." + key
+
+static func _check_closed(path: String, obj: Dictionary, allowed: Array) -> Dictionary:
+	for k in obj.keys():
+		if not allowed.has(str(k)):
+			return _val_err(_join(path, str(k)), "unknown field")
+	return {}
+
+static func _non_empty_string(v) -> bool:
+	return typeof(v) == TYPE_STRING and not String(v).strip_edges().is_empty()
+
+static func _validate_field_def(path: String, obj: Dictionary, allow_stat_alias: bool) -> Dictionary:
+	if not obj.has("type"):
+		return _val_err(_join(path, "type"), "missing required field")
+	if typeof(obj["type"]) != TYPE_STRING:
+		return _val_err(_join(path, "type"), "must be a string")
+	var typ: String = obj["type"]
+	var is_field := FIELD_TYPES.has(typ)
+	var is_stat := allow_stat_alias and (typ == "number" or typ == "flag")
+	if not is_field and not is_stat:
+		return _val_err(_join(path, "type"), "unknown type \"%s\"" % typ)
+	var has_max_len := obj.has("max_len")
+	var has_values := obj.has("values")
+	if typ == "string":
+		if not has_max_len:
+			return _val_err(_join(path, "max_len"), "string fields require max_len")
+	elif typ == "enum":
+		if not has_values:
+			return _val_err(_join(path, "values"), "enum fields require values")
+	else:
+		if has_max_len:
+			return _val_err(_join(path, "max_len"), "not allowed for type \"%s\"" % typ)
+		if has_values:
+			return _val_err(_join(path, "values"), "not allowed for type \"%s\"" % typ)
+	if has_max_len:
+		if not _is_int(obj["max_len"]):
+			return _val_err(_join(path, "max_len"), "must be an integer")
+		if int(obj["max_len"]) <= 0:
+			return _val_err(_join(path, "max_len"), "must be positive")
+	if has_values:
+		if typeof(obj["values"]) != TYPE_ARRAY:
+			return _val_err(_join(path, "values"), "must be an array")
+		var arr: Array = obj["values"]
+		if arr.is_empty():
+			return _val_err(_join(path, "values"), "must not be empty")
+		var seen := {}
+		for i in range(arr.size()):
+			if typeof(arr[i]) != TYPE_STRING:
+				return _val_err("%s.%d" % [_join(path, "values"), i], "must be a string")
+			if String(arr[i]).is_empty():
+				return _val_err("%s.%d" % [_join(path, "values"), i], "must not be empty")
+			if seen.has(arr[i]):
+				return _val_err("%s.%d" % [_join(path, "values"), i], "duplicate value")
+			seen[arr[i]] = true
+	if obj.has("optional") and typeof(obj["optional"]) != TYPE_BOOL:
+		return _val_err(_join(path, "optional"), "must be a boolean")
+	return {}
+
+static func _validate_field_map(path: String, raw, cap: int) -> Dictionary:
+	if typeof(raw) != TYPE_DICTIONARY:
+		return _val_err(path, "must be an object")
+	var obj: Dictionary = raw
+	if obj.size() > cap:
+		return _val_err(path, "at most %d fields allowed" % cap)
+	for k in obj.keys():
+		var ks := str(k)
+		var p := _join(path, ks)
+		if ks.is_empty():
+			return _val_err(path, "field key must not be empty")
+		if is_reserved_key(ks):
+			return _val_err(p, "reserved key \"%s\"" % ks)
+		if typeof(obj[k]) != TYPE_DICTIONARY:
+			return _val_err(p, "must be an object")
+		var fobj: Dictionary = obj[k]
+		var closed := _check_closed(p, fobj, ["type", "max_len", "values", "label", "optional"])
+		if not closed.is_empty():
+			return closed
+		if fobj.has("label") and typeof(fobj["label"]) != TYPE_STRING:
+			return _val_err(_join(p, "label"), "must be a string")
+		var fd := _validate_field_def(p, fobj, false)
+		if not fd.is_empty():
+			return fd
+	return {}
+
+static func _validate_activity(path: String, item) -> Dictionary:
+	if typeof(item) != TYPE_DICTIONARY:
+		return _val_err(path, "must be an object")
+	var obj: Dictionary = item
+	var closed := _check_closed(path, obj, ["id", "label", "rules_version", "score_direction", "stats"])
+	if not closed.is_empty():
+		return closed
+	if not _non_empty_string(obj.get("id", null)):
+		return _val_err(_join(path, "id"), "missing or empty")
+	if not _non_empty_string(obj.get("rules_version", null)):
+		return _val_err(_join(path, "rules_version"), "missing or empty")
+	if obj.has("label") and typeof(obj["label"]) != TYPE_STRING:
+		return _val_err(_join(path, "label"), "must be a string")
+	if obj.has("score_direction"):
+		var sd = obj["score_direction"]
+		if typeof(sd) != TYPE_STRING or (sd != "higher" and sd != "lower"):
+			return _val_err(_join(path, "score_direction"), "must be \"higher\" or \"lower\"")
+	if obj.has("stats"):
+		if typeof(obj["stats"]) != TYPE_ARRAY:
+			return _val_err(_join(path, "stats"), "must be an array")
+		var seen := {}
+		var arr: Array = obj["stats"]
+		for i in range(arr.size()):
+			var sp := "%s.%d" % [_join(path, "stats"), i]
+			if typeof(arr[i]) != TYPE_DICTIONARY:
+				return _val_err(sp, "must be an object")
+			var sobj: Dictionary = arr[i]
+			var sc := _check_closed(sp, sobj, ["key", "label", "type", "max_len", "values", "optional"])
+			if not sc.is_empty():
+				return sc
+			if not _non_empty_string(sobj.get("key", null)):
+				return _val_err(_join(sp, "key"), "missing or empty")
+			var key: String = sobj["key"]
+			if is_reserved_key(key):
+				return _val_err(_join(sp, "key"), "reserved key \"%s\"" % key)
+			if seen.has(key):
+				return _val_err(_join(sp, "key"), "duplicate stat key \"%s\"" % key)
+			seen[key] = true
+			if sobj.has("label") and typeof(sobj["label"]) != TYPE_STRING:
+				return _val_err(_join(sp, "label"), "must be a string")
+			var fd := _validate_field_def(sp, sobj, true)
+			if not fd.is_empty():
+				return fd
+	return {}
+
+static func _validate_event(path: String, item) -> Dictionary:
+	if typeof(item) != TYPE_DICTIONARY:
+		return _val_err(path, "must be an object")
+	var obj: Dictionary = item
+	var closed := _check_closed(path, obj, ["name", "version", "props"])
+	if not closed.is_empty():
+		return closed
+	if not _non_empty_string(obj.get("name", null)):
+		return _val_err(_join(path, "name"), "missing or empty")
+	var name: String = obj["name"]
+	if not name.begins_with("game.") or name.length() <= 5:
+		return _val_err(_join(path, "name"), "custom event names must start with \"game.\"")
+	if obj.has("version"):
+		if not _is_int(obj["version"]):
+			return _val_err(_join(path, "version"), "must be an integer")
+		if int(obj["version"]) < 1:
+			return _val_err(_join(path, "version"), "must be at least 1")
+	if obj.has("props"):
+		if typeof(obj["props"]) != TYPE_DICTIONARY:
+			return _val_err(_join(path, "props"), "must be an object")
+		var pobj: Dictionary = obj["props"]
+		if pobj.size() > MAX_EVENT_PROPS:
+			return _val_err(_join(path, "props"), "at most %d props allowed" % MAX_EVENT_PROPS)
+		for k in pobj.keys():
+			var ks := str(k)
+			var p := _join(_join(path, "props"), ks)
+			if ks.is_empty():
+				return _val_err(_join(path, "props"), "prop key must not be empty")
+			if is_reserved_key(ks):
+				return _val_err(p, "reserved key \"%s\"" % ks)
+			if typeof(pobj[k]) != TYPE_DICTIONARY:
+				return _val_err(p, "must be an object")
+			var fobj: Dictionary = pobj[k]
+			var fc := _check_closed(p, fobj, ["type", "max_len", "values", "label", "optional"])
+			if not fc.is_empty():
+				return fc
+			if fobj.has("label") and typeof(fobj["label"]) != TYPE_STRING:
+				return _val_err(_join(p, "label"), "must be a string")
+			var fd := _validate_field_def(p, fobj, false)
+			if not fd.is_empty():
+				return fd
+	return {}
+
+static func _validate_command(path: String, item) -> Dictionary:
+	if typeof(item) != TYPE_DICTIONARY:
+		return _val_err(path, "must be an object")
+	var obj: Dictionary = item
+	var closed := _check_closed(path, obj, ["name", "label", "scope", "role", "danger", "timeout_ms", "args"])
+	if not closed.is_empty():
+		return closed
+	if not _non_empty_string(obj.get("name", null)):
+		return _val_err(_join(path, "name"), "missing or empty")
+	if obj.has("label") and typeof(obj["label"]) != TYPE_STRING:
+		return _val_err(_join(path, "label"), "must be a string")
+	var scope = obj.get("scope", null)
+	if typeof(scope) != TYPE_STRING or not ["server", "room", "player"].has(scope):
+		return _val_err(_join(path, "scope"), "must be \"server\", \"room\" or \"player\"")
+	var role = obj.get("role", null)
+	if typeof(role) != TYPE_STRING or not ["moderator", "operator", "owner"].has(role):
+		return _val_err(_join(path, "role"), "must be \"moderator\", \"operator\" or \"owner\"")
+	if obj.has("danger"):
+		if typeof(obj["danger"]) != TYPE_STRING or not ["low", "medium", "high"].has(obj["danger"]):
+			return _val_err(_join(path, "danger"), "must be \"low\", \"medium\" or \"high\"")
+	if obj.has("timeout_ms"):
+		if not _is_int(obj["timeout_ms"]):
+			return _val_err(_join(path, "timeout_ms"), "must be an integer")
+		if int(obj["timeout_ms"]) < 1000 or int(obj["timeout_ms"]) > 60000:
+			return _val_err(_join(path, "timeout_ms"), "must be between 1000 and 60000")
+	if obj.has("args"):
+		return _validate_field_map(_join(path, "args"), obj["args"], MAX_COMMAND_ARGS)
+	return {}
+
+static func validate_dict(root) -> Dictionary:
+	if typeof(root) != TYPE_DICTIONARY:
+		return _val_err("", "manifest must be a JSON object")
+	var obj: Dictionary = root
+	var closed := _check_closed("", obj, [
+		"manifest_version", "game_id", "display_name", "capabilities", "player_identity",
+		"labels", "activities", "round_flags", "metrics", "events", "room_fields",
+		"player_fields", "commands", "standard_commands", "client", "reports",
+	])
+	if not closed.is_empty():
+		return closed
+
+	# manifest_version
+	if not obj.has("manifest_version"):
+		return _val_err("manifest_version", "missing required field")
+	if not _is_int(obj["manifest_version"]):
+		return _val_err("manifest_version", "must be an integer")
+	if int(obj["manifest_version"]) != 1:
+		return _val_err("manifest_version", "unsupported version (must be 1)")
+
+	# game_id
+	if not obj.has("game_id"):
+		return _val_err("game_id", "missing required field")
+	if typeof(obj["game_id"]) != TYPE_STRING:
+		return _val_err("game_id", "must be a string")
+	if _game_id_regex().search(obj["game_id"]) == null:
+		return _val_err("game_id", "must match ^[a-z][a-z0-9-]{1,31}$")
+
+	# display_name
+	if not obj.has("display_name"):
+		return _val_err("display_name", "missing required field")
+	if typeof(obj["display_name"]) != TYPE_STRING:
+		return _val_err("display_name", "must be a string")
+	if String(obj["display_name"]).strip_edges().is_empty():
+		return _val_err("display_name", "must not be empty")
+
+	# capabilities
+	var caps := {}
+	if obj.has("capabilities"):
+		if typeof(obj["capabilities"]) != TYPE_ARRAY:
+			return _val_err("capabilities", "must be an array")
+		var arr: Array = obj["capabilities"]
+		for i in range(arr.size()):
+			if typeof(arr[i]) != TYPE_STRING:
+				return _val_err("capabilities.%d" % i, "must be a string")
+			var c: String = arr[i]
+			if not ALLOWED_CAPABILITIES.has(c):
+				return _val_err("capabilities.%d" % i, "unknown capability \"%s\"" % c)
+			if caps.has(c):
+				return _val_err("capabilities.%d" % i, "duplicate capability \"%s\"" % c)
+			caps[c] = true
+	if caps.has("participation") and (not caps.has("matches") or not caps.has("players")):
+		return _val_err("capabilities", "participation requires matches and players")
+
+	# player_identity
+	if obj.has("player_identity"):
+		if typeof(obj["player_identity"]) != TYPE_STRING:
+			return _val_err("player_identity", "must be a string")
+		if obj["player_identity"] != "seat" and obj["player_identity"] != "persistent":
+			return _val_err("player_identity", "must be \"seat\" or \"persistent\"")
+
+	# labels
+	if obj.has("labels"):
+		if typeof(obj["labels"]) != TYPE_DICTIONARY:
+			return _val_err("labels", "must be an object")
+		for k in obj["labels"].keys():
+			if str(k).is_empty():
+				return _val_err("labels", "label key must not be empty")
+			if typeof(obj["labels"][k]) != TYPE_STRING:
+				return _val_err(_join("labels", str(k)), "must be a string")
+
+	# activities
+	if obj.has("activities"):
+		if typeof(obj["activities"]) != TYPE_ARRAY:
+			return _val_err("activities", "must be an array")
+		var seen := {}
+		var arr: Array = obj["activities"]
+		for i in range(arr.size()):
+			var p := "activities.%d" % i
+			var err := _validate_activity(p, arr[i])
+			if not err.is_empty():
+				return err
+			var aid: String = arr[i]["id"]
+			if seen.has(aid):
+				return _val_err(p + ".id", "duplicate activity id \"%s\"" % aid)
+			seen[aid] = true
+
+	# round_flags
+	if obj.has("round_flags"):
+		if typeof(obj["round_flags"]) != TYPE_ARRAY:
+			return _val_err("round_flags", "must be an array")
+		var seen := {}
+		var arr: Array = obj["round_flags"]
+		for i in range(arr.size()):
+			var p := "round_flags.%d" % i
+			if typeof(arr[i]) != TYPE_DICTIONARY:
+				return _val_err(p, "must be an object")
+			var robj: Dictionary = arr[i]
+			var rc := _check_closed(p, robj, ["key", "label"])
+			if not rc.is_empty():
+				return rc
+			if not _non_empty_string(robj.get("key", null)):
+				return _val_err(p + ".key", "missing or empty")
+			var key: String = robj["key"]
+			if is_reserved_key(key):
+				return _val_err(p + ".key", "reserved key \"%s\"" % key)
+			if robj.has("label") and typeof(robj["label"]) != TYPE_STRING:
+				return _val_err(p + ".label", "must be a string")
+			if seen.has(key):
+				return _val_err(p + ".key", "duplicate round flag \"%s\"" % key)
+			seen[key] = true
+
+	# metrics
+	if obj.has("metrics"):
+		if typeof(obj["metrics"]) != TYPE_ARRAY:
+			return _val_err("metrics", "must be an array")
+		var arr: Array = obj["metrics"]
+		if arr.size() > MAX_METRICS:
+			return _val_err("metrics", "at most %d metrics allowed" % MAX_METRICS)
+		var seen := {}
+		for i in range(arr.size()):
+			var p := "metrics.%d" % i
+			if typeof(arr[i]) != TYPE_DICTIONARY:
+				return _val_err(p, "must be an object")
+			var mobj: Dictionary = arr[i]
+			var mc := _check_closed(p, mobj, ["key", "label", "unit"])
+			if not mc.is_empty():
+				return mc
+			if not _non_empty_string(mobj.get("key", null)):
+				return _val_err(p + ".key", "missing or empty")
+			if not _non_empty_string(mobj.get("label", null)):
+				return _val_err(p + ".label", "missing or empty")
+			if mobj.has("unit") and typeof(mobj["unit"]) != TYPE_STRING:
+				return _val_err(p + ".unit", "must be a string")
+			var key: String = mobj["key"]
+			if seen.has(key):
+				return _val_err(p + ".key", "duplicate metric key \"%s\"" % key)
+			seen[key] = true
+
+	# events
+	if obj.has("events"):
+		if typeof(obj["events"]) != TYPE_ARRAY:
+			return _val_err("events", "must be an array")
+		var seen := {}
+		var arr: Array = obj["events"]
+		for i in range(arr.size()):
+			var p := "events.%d" % i
+			var err := _validate_event(p, arr[i])
+			if not err.is_empty():
+				return err
+			var name: String = arr[i]["name"]
+			if seen.has(name):
+				return _val_err(p + ".name", "duplicate event name \"%s\"" % name)
+			seen[name] = true
+
+	# room_fields / player_fields
+	if obj.has("room_fields"):
+		var err := _validate_field_map("room_fields", obj["room_fields"], MAX_ROOM_FIELDS)
+		if not err.is_empty():
+			return err
+	if obj.has("player_fields"):
+		var err := _validate_field_map("player_fields", obj["player_fields"], MAX_PLAYER_FIELDS)
+		if not err.is_empty():
+			return err
+
+	# commands
+	if obj.has("commands"):
+		if typeof(obj["commands"]) != TYPE_ARRAY:
+			return _val_err("commands", "must be an array")
+		var arr: Array = obj["commands"]
+		if arr.size() > MAX_COMMANDS:
+			return _val_err("commands", "at most %d commands allowed" % MAX_COMMANDS)
+		var seen := {}
+		for i in range(arr.size()):
+			var p := "commands.%d" % i
+			var err := _validate_command(p, arr[i])
+			if not err.is_empty():
+				return err
+			var name: String = arr[i]["name"]
+			if seen.has(name):
+				return _val_err(p + ".name", "duplicate command name \"%s\"" % name)
+			seen[name] = true
+
+	# standard_commands
+	if obj.has("standard_commands"):
+		if typeof(obj["standard_commands"]) != TYPE_ARRAY:
+			return _val_err("standard_commands", "must be an array")
+		var seen := {}
+		var arr: Array = obj["standard_commands"]
+		for i in range(arr.size()):
+			if typeof(arr[i]) != TYPE_STRING:
+				return _val_err("standard_commands.%d" % i, "must be a string")
+			if not ALLOWED_STANDARD_COMMANDS.has(arr[i]):
+				return _val_err("standard_commands.%d" % i, "unknown standard command \"%s\"" % arr[i])
+			if seen.has(arr[i]):
+				return _val_err("standard_commands.%d" % i, "duplicate standard command \"%s\"" % arr[i])
+			seen[arr[i]] = true
+
+	# client
+	if obj.has("client"):
+		var err := _validate_client(obj["client"])
+		if not err.is_empty():
+			return err
+
+	# reports
+	if obj.has("reports") and typeof(obj["reports"]) != TYPE_ARRAY:
+		return _val_err("reports", "must be an array")
+
+	return {"ok": true, "path": "", "error": "", "manifest": null}
+
+static func _validate_client(raw) -> Dictionary:
+	if typeof(raw) != TYPE_DICTIONARY:
+		return _val_err("client", "must be an object")
+	var obj: Dictionary = raw
+	var closed := _check_closed("client", obj, ["consent", "screens", "funnel", "events"])
+	if not closed.is_empty():
+		return closed
+	if not obj.has("consent"):
+		return _val_err("client.consent", "missing required field")
+	if typeof(obj["consent"]) != TYPE_DICTIONARY:
+		return _val_err("client.consent", "must be an object")
+	var cobj: Dictionary = obj["consent"]
+	var cc := _check_closed("client.consent", cobj, ["analytics", "diagnostics"])
+	if not cc.is_empty():
+		return cc
+	var analytics = cobj.get("analytics", null)
+	if typeof(analytics) != TYPE_STRING or (analytics != "opt_in" and analytics != "opt_out"):
+		return _val_err("client.consent.analytics", "must be \"opt_in\" or \"opt_out\"")
+	if cobj.has("diagnostics"):
+		var diag = cobj["diagnostics"]
+		if typeof(diag) != TYPE_STRING or (diag != "opt_in" and diag != "opt_out"):
+			return _val_err("client.consent.diagnostics", "must be \"opt_in\" or \"opt_out\"")
+	for key in ["screens", "funnel"]:
+		if not obj.has(key):
+			continue
+		if typeof(obj[key]) != TYPE_ARRAY:
+			return _val_err("client." + key, "must be an array")
+		var seen := {}
+		var arr: Array = obj[key]
+		for i in range(arr.size()):
+			var p := "client.%s.%d" % [key, i]
+			if typeof(arr[i]) != TYPE_STRING:
+				return _val_err(p, "must be a string")
+			if String(arr[i]).strip_edges().is_empty():
+				return _val_err(p, "must not be empty")
+			if seen.has(arr[i]):
+				return _val_err(p, "duplicate name")
+			seen[arr[i]] = true
+	if obj.has("events"):
+		if typeof(obj["events"]) != TYPE_ARRAY:
+			return _val_err("client.events", "must be an array")
+		var seen := {}
+		var arr: Array = obj["events"]
+		for i in range(arr.size()):
+			var p := "client.events.%d" % i
+			var err := _validate_event(p, arr[i])
+			if not err.is_empty():
+				return err
+			var name: String = arr[i]["name"]
+			if seen.has(name):
+				return _val_err(p + ".name", "duplicate event name")
+			seen[name] = true
+	return {}
+
+static func apply_defaults(root: Dictionary) -> Dictionary:
+	var m := root.duplicate(true)
+	if not m.has("player_identity") or str(m["player_identity"]).is_empty():
+		m["player_identity"] = "seat"
+	if m.has("activities") and typeof(m["activities"]) == TYPE_ARRAY:
+		for a in m["activities"]:
+			if typeof(a) == TYPE_DICTIONARY and not a.has("score_direction"):
+				a["score_direction"] = "higher"
+	if m.has("events") and typeof(m["events"]) == TYPE_ARRAY:
+		for e in m["events"]:
+			if typeof(e) == TYPE_DICTIONARY and not e.has("version"):
+				e["version"] = 1
+	if m.has("commands") and typeof(m["commands"]) == TYPE_ARRAY:
+		for c in m["commands"]:
+			if typeof(c) == TYPE_DICTIONARY:
+				if not c.has("danger"):
+					c["danger"] = "low"
+				if not c.has("timeout_ms") or int(c.get("timeout_ms", 0)) == 0:
+					c["timeout_ms"] = 10000
+	if m.has("client") and typeof(m["client"]) == TYPE_DICTIONARY:
+		var client: Dictionary = m["client"]
+		if client.has("consent") and typeof(client["consent"]) == TYPE_DICTIONARY:
+			if not client["consent"].has("diagnostics"):
+				client["consent"]["diagnostics"] = "opt_out"
+		if client.has("events") and typeof(client["events"]) == TYPE_ARRAY:
+			for e in client["events"]:
+				if typeof(e) == TYPE_DICTIONARY and not e.has("version"):
+					e["version"] = 1
+	return m
+
+# Parse and validate manifest JSON text. Returns {"ok", "manifest", "path", "error"}.
+static func parse_text(text: String) -> Dictionary:
+	if text.to_utf8_buffer().size() > MAX_SIZE:
+		return _val_err("", "manifest exceeds %d bytes" % MAX_SIZE)
+	var parser := JSON.new()
+	if parser.parse(text) != OK:
+		return _val_err("", "invalid JSON: " + parser.get_error_message())
+	# Godot's JSON parser returns every number as a float. Normalise whole
+	# floats to ints so integer manifest fields (manifest_version, max_len,
+	# timeout_ms, ...) are sent as JSON integers, which the service requires.
+	var data = normalize_numbers(parser.data)
+	var v := validate_dict(data)
+	if not v["ok"]:
+		return v
+	var m := apply_defaults(data)
+	return {"ok": true, "manifest": m, "path": "", "error": ""}
+
+static func parse_dict(data: Dictionary) -> Dictionary:
+	data = normalize_numbers(data)
+	var v := validate_dict(data)
+	if not v["ok"]:
+		return v
+	return {"ok": true, "manifest": apply_defaults(data), "path": "", "error": ""}
+
+# Recursively turn whole-number floats into ints (JSON has one number type;
+# Godot parses all numbers as float). Keeps non-integral floats as floats.
+static func normalize_numbers(value):
+	match typeof(value):
+		TYPE_FLOAT:
+			var f := float(value)
+			if is_finite(f) and f == floor(f) and abs(f) <= 9007199254740992.0:
+				return int(f)
+			return value
+		TYPE_DICTIONARY:
+			var out := {}
+			for k in value.keys():
+				out[k] = normalize_numbers(value[k])
+			return out
+		TYPE_ARRAY:
+			var arr := []
+			for item in value:
+				arr.append(normalize_numbers(item))
+			return arr
+		_:
+			return value
+
+static func load_file(path: String) -> Dictionary:
+	if path.is_empty():
+		return _val_err("", "no manifest path")
+	if not FileAccess.file_exists(path):
+		return _val_err("", "manifest not found: " + path)
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return _val_err("", "cannot open manifest: " + path)
+	return parse_text(f.get_as_text())
+
+# Minimal core-only manifest used when the game has none.
+static func core_manifest(game_id: String, display_name: String = "") -> Dictionary:
+	return {
+		"manifest_version": 1,
+		"game_id": game_id,
+		"display_name": display_name if not display_name.is_empty() else game_id,
+		"capabilities": [],
+		"player_identity": "seat",
+		"labels": {},
+		"activities": [],
+		"round_flags": [],
+		"metrics": [],
+		"events": [],
+		"room_fields": {},
+		"player_fields": {},
+		"commands": [],
+		"standard_commands": [],
+		"reports": [],
+	}
+
+# Canonical JSON (sorted keys, no insignificant whitespace) and sha256 hash.
+static func canonical_json(value) -> String:
+	return _canonical(value)
+
+static func _canonical(value) -> String:
+	match typeof(value):
+		TYPE_DICTIONARY:
+			var keys: Array = value.keys()
+			keys.sort_custom(func(a, b): return str(a) < str(b))
+			var parts: Array[String] = []
+			for k in keys:
+				parts.append(JSON.stringify(str(k)) + ":" + _canonical(value[k]))
+			return "{" + ",".join(parts) + "}"
+		TYPE_ARRAY:
+			var parts: Array[String] = []
+			for item in value:
+				parts.append(_canonical(item))
+			return "[" + ",".join(parts) + "]"
+		TYPE_FLOAT:
+			# Godot's JSON parser yields floats for all numbers; emit whole
+			# values without a fractional part to match Go's canonical JSON.
+			if is_finite(value) and value == floor(value) and absf(value) < 9007199254740992.0:
+				return str(int(value))
+			return JSON.stringify(value)
+		_:
+			return JSON.stringify(value)
+
+static func manifest_hash(manifest: Dictionary) -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	ctx.update(canonical_json(manifest).to_utf8_buffer())
+	return "sha256:" + ctx.finish().hex_encode()
+
+# Capability negotiation: intersection with the lower version. Unknown server
+# capabilities are ignored. Accepts a Dictionary {name: version} or Array of names.
+static func negotiate(server_caps, supported: Dictionary = WIRE_SUPPORTED) -> Dictionary:
+	var out := {}
+	if typeof(server_caps) == TYPE_DICTIONARY:
+		for name in server_caps.keys():
+			var n := str(name)
+			if not supported.has(n):
+				continue
+			var sv = server_caps[name]
+			var sver := 1
+			if typeof(sv) == TYPE_INT or typeof(sv) == TYPE_FLOAT:
+				sver = int(sv)
+			elif typeof(sv) == TYPE_DICTIONARY:
+				sver = int(sv.get("version", 1))
+			var mine := int(supported[n])
+			if sver >= 1 and mine >= 1:
+				out[n] = mini(sver, mine)
+	elif typeof(server_caps) == TYPE_ARRAY:
+		for item in server_caps:
+			var n := str(item)
+			if supported.has(n):
+				out[n] = int(supported[n])
+	return out
+
+# Validate one value against a field declaration. Returns true if valid.
+static func validate_field_value(decl: Dictionary, value) -> bool:
+	if typeof(decl) != TYPE_DICTIONARY:
+		return false
+	var typ: String = str(decl.get("type", ""))
+	match typ:
+		"bool":
+			return typeof(value) == TYPE_BOOL
+		"int":
+			return _is_int(value)
+		"float", "number":
+			return _is_number(value)
+		"flag":
+			return typeof(value) == TYPE_BOOL or _is_number(value)
+		"string":
+			if typeof(value) != TYPE_STRING:
+				return false
+			var max_len := int(decl.get("max_len", 0))
+			return max_len <= 0 or String(value).length() <= max_len
+		"enum":
+			var vals = decl.get("values", [])
+			return typeof(vals) == TYPE_ARRAY and vals.has(value)
+	return false
+
+# Validate a flat dictionary of declared fields. Returns {"ok","error"}.
+static func validate_fields(fields_decl, values, path: String = "") -> Dictionary:
+	if typeof(values) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "must be an object"}
+	if typeof(fields_decl) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "no field declarations"}
+	for k in values.keys():
+		var ks := str(k)
+		if is_reserved_key(ks):
+			return {"ok": false, "error": "reserved key \"%s\"" % ks}
+		if not fields_decl.has(ks):
+			return {"ok": false, "error": "undeclared field \"%s\"" % ks}
+		if not validate_field_value(fields_decl[ks], values[k]):
+			return {"ok": false, "error": "invalid value for field \"%s\"" % ks}
+	return {"ok": true, "error": ""}

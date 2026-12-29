@@ -1,0 +1,53 @@
+{
+  "v": 1,
+  "type": "batch",
+  "game_id": "minimal-game",
+  "server_id": "prod",
+  "id": "m_0001",
+  "ts": 1766966400000,
+  "body": {
+    "batch_id": "b_0001",
+    "seq": 1,
+    "events": [
+      {
+        "name": "player.joined",
+        "at_ms": 1766966399100,
+        "room_id": "r_a1b2c3",
+        "player_ref": "seat-2",
+        "props": {}
+      },
+      {
+        "name": "match.started",
+        "at_ms": 1766966399200,
+        "room_id": "r_a1b2c3",
+        "match_id": "m_9f8e7d",
+        "props": { "planned_rounds": 2 }
+      },
+      {
+        "name": "round.started",
+        "at_ms": 1766966399300,
+        "room_id": "r_a1b2c3",
+        "match_id": "m_9f8e7d",
+        "round": 0,
+        "props": { "activity": "gather", "planned_duration_ms": 30000 }
+      }
+    ],
+    "gauges": { "rooms.open": 1, "players.queued": 0 },
+    "rooms": [
+      {
+        "room_id": "r_a1b2c3",
+        "state": {
+          "phase": "playing",
+          "players": [
+            { "ref": "seat-1", "seat": "1", "score": 12 },
+            { "ref": "seat-2", "seat": "2", "score": 9 }
+          ]
+        }
+      },
+      { "room_id": "r_stale", "state": null }
+    ],
+    "errors": [],
+    "dropped": {},
+    "queued": { "core_events": 3, "custom_events": 0 }
+  }
+}

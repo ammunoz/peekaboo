@@ -1,0 +1,277 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peekaboo.local/contracts/manifest.schema.json",
+  "title": "Peekaboo manifest (peekaboo.json)",
+  "description": "Closed schema for a game's peekaboo.json. Documents larger than 256 KiB (262144 bytes) are rejected before schema validation. The canonical hash is sha256 of the canonical JSON (sorted keys, no insignificant whitespace), formatted as 'sha256:<hex>'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest_version", "game_id", "display_name"],
+  "properties": {
+    "manifest_version": { "const": 1 },
+    "game_id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$" },
+    "display_name": { "type": "string", "minLength": 1 },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["rooms", "players", "matches", "scores", "participation", "custom_events", "commands"]
+      }
+    },
+    "player_identity": { "enum": ["seat", "persistent"], "default": "seat" },
+    "labels": {
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "type": "string" }
+    },
+    "activities": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/activity" }
+    },
+    "round_flags": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/roundFlag" }
+    },
+    "metrics": {
+      "type": "array",
+      "maxItems": 128,
+      "items": { "$ref": "#/$defs/metric" }
+    },
+    "events": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/event" }
+    },
+    "room_fields": {
+      "type": "object",
+      "maxProperties": 24,
+      "propertyNames": {
+        "allOf": [
+          { "minLength": 1 },
+          { "$ref": "#/$defs/notReservedKey" }
+        ]
+      },
+      "additionalProperties": { "$ref": "#/$defs/field" }
+    },
+    "player_fields": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "allOf": [
+          { "minLength": 1 },
+          { "$ref": "#/$defs/notReservedKey" }
+        ]
+      },
+      "additionalProperties": { "$ref": "#/$defs/field" }
+    },
+    "commands": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "$ref": "#/$defs/command" }
+    },
+    "standard_commands": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["kick", "message", "close_room", "end_round", "drain", "maintenance"]
+      }
+    },
+    "client": { "$ref": "#/$defs/client" },
+    "reports": {
+      "type": "array",
+      "description": "Reserved for future declarative reports; validated as an array and ignored in v1."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["capabilities"],
+        "properties": {
+          "capabilities": { "contains": { "const": "participation" } }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "allOf": [
+              { "contains": { "const": "matches" } },
+              { "contains": { "const": "players" } }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "reservedKey": {
+      "enum": ["name", "player_name", "display_name", "username", "code", "lobby_code", "room_code", "ip", "ip_address", "address", "token", "session_token", "email"]
+    },
+    "notReservedKey": {
+      "not": { "$ref": "#/$defs/reservedKey" }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["bool", "int", "float", "string", "enum"] },
+        "max_len": { "type": "integer", "minimum": 1 },
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "label": { "type": "string" },
+        "optional": { "type": "boolean" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "string" } }, "required": ["type"] },
+          "then": { "required": ["max_len"] },
+          "else": { "not": { "required": ["max_len"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "enum" } }, "required": ["type"] },
+          "then": { "required": ["values"] },
+          "else": { "not": { "required": ["values"] } }
+        }
+      ]
+    },
+    "stat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "type"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "allOf": [{ "$ref": "#/$defs/notReservedKey" }] },
+        "label": { "type": "string" },
+        "type": { "enum": ["bool", "int", "float", "string", "enum", "number", "flag"] },
+        "max_len": { "type": "integer", "minimum": 1 },
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "string" } }, "required": ["type"] },
+          "then": { "required": ["max_len"] },
+          "else": { "not": { "required": ["max_len"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "enum" } }, "required": ["type"] },
+          "then": { "required": ["values"] },
+          "else": { "not": { "required": ["values"] } }
+        }
+      ]
+    },
+    "activity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "rules_version"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" },
+        "rules_version": { "type": "string", "minLength": 1 },
+        "score_direction": { "enum": ["higher", "lower"], "default": "higher" },
+        "stats": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/stat" }
+        }
+      }
+    },
+    "roundFlag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "allOf": [{ "$ref": "#/$defs/notReservedKey" }] },
+        "label": { "type": "string" }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "label"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "allOf": [{ "$ref": "#/$defs/notReservedKey" }] },
+        "label": { "type": "string", "minLength": 1 },
+        "unit": { "type": "string" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^game\\..+$" },
+        "version": { "type": "integer", "minimum": 1, "default": 1 },
+        "props": {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": {
+            "allOf": [
+              { "minLength": 1 },
+              { "$ref": "#/$defs/notReservedKey" }
+            ]
+          },
+          "additionalProperties": { "$ref": "#/$defs/field" }
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "scope", "role"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" },
+        "scope": { "enum": ["server", "room", "player"] },
+        "role": { "enum": ["moderator", "operator", "owner"] },
+        "danger": { "enum": ["low", "medium", "high"], "default": "low" },
+        "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 60000, "default": 10000 },
+        "args": {
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {
+            "allOf": [
+              { "minLength": 1 },
+              { "$ref": "#/$defs/notReservedKey" }
+            ]
+          },
+          "additionalProperties": { "$ref": "#/$defs/field" }
+        }
+      }
+    },
+    "client": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["consent"],
+      "properties": {
+        "consent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["analytics"],
+          "properties": {
+            "analytics": { "enum": ["opt_in", "opt_out"] },
+            "diagnostics": { "enum": ["opt_in", "opt_out"], "default": "opt_out" }
+          }
+        },
+        "screens": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "funnel": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/event" }
+        }
+      }
+    }
+  }
+}

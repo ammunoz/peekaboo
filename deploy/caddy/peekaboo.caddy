@@ -1,0 +1,36 @@
+# Peekaboo public client telemetry ingest for Caddy 2.
+#
+# Installed as /etc/caddy/conf.d/peekaboo.caddy and included from the main
+# Caddyfile with:
+#
+#     import /etc/caddy/conf.d/*.caddy
+#
+# The site address is taken from the PEEKABOO_TELEMETRY_HOST environment
+# variable (for example telemetry.example.com). deploy/install.sh writes a
+# systemd drop-in that sets it for the caddy service.
+#
+# No CORS headers are added here. The ingest listener on 127.0.0.1:8789 sets
+# Access-Control-Allow-Origin itself, and only for origins listed in
+# [games.<id>].web_origins in /etc/peekaboo/peekaboo.toml.
+
+{$PEEKABOO_TELEMETRY_HOST} {
+	@telemetry path /telemetry
+	handle @telemetry {
+		# Anything other than POST/OPTIONS is refused with 405 at the proxy.
+		# OPTIONS is forwarded so the ingest listener can answer CORS
+		# preflight (204 for configured origins, 403 otherwise).
+		@not_allowed not method POST OPTIONS
+		respond @not_allowed 405
+
+		request_body {
+			max_size 32768
+		}
+
+		# Telemetry requests are noisy; keep them out of the access log.
+		log_skip
+
+		reverse_proxy 127.0.0.1:8789 {
+			header_up X-Peekaboo-Client-IP {remote_host}
+		}
+	}
+}

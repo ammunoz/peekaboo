@@ -1,0 +1,51 @@
+{
+  "manifest_version": 1,
+  "game_id": "turn-based-tactics",
+  "display_name": "Turn-Based Tactics",
+  "capabilities": ["rooms", "players", "matches", "scores", "participation", "custom_events"],
+  "player_identity": "persistent",
+  "labels": {"room": "Table", "activity": "Format"},
+  "activities": [
+    {
+      "id": "blitz",
+      "label": "Blitz",
+      "rules_version": "blitz-1",
+      "score_direction": "lower",
+      "stats": [
+        {"key": "turns", "label": "Turns", "type": "int"},
+        {"key": "units_lost", "label": "Units lost", "type": "int"}
+      ]
+    }
+  ],
+  "round_flags": [
+    {"key": "draw", "label": "Draw"}
+  ],
+  "metrics": [
+    {"key": "tables.waiting", "label": "Tables waiting", "unit": "count"}
+  ],
+  "events": [
+    {
+      "name": "game.capture",
+      "version": 1,
+      "props": {
+        "piece": {"type": "enum", "values": ["king", "rook", "pawn"]}
+      }
+    }
+  ],
+  "room_fields": {
+    "time_control": {"type": "enum", "values": ["3+0", "5+3", "10+5"]}
+  },
+  "player_fields": {
+    "side": {"type": "enum", "values": ["white", "black"]},
+    "rating": {"type": "int"}
+  },
+  "commands": [],
+  "standard_commands": ["kick", "message", "close_room", "end_round", "drain", "maintenance"],
+  "client": {
+    "consent": {"analytics": "opt_in", "diagnostics": "opt_out"},
+    "screens": ["menu", "table", "game"],
+    "funnel": ["opened", "joined", "started", "finished"],
+    "events": []
+  },
+  "reports": []
+}

@@ -1,0 +1,11 @@
+dist/
+node_modules/
+*.db
+*.db-*
+/web/dist/
+/bin/
+.godot/
+*.uid
+tests/godot/addons/peekaboo/
+examples/minimal-game/addons/
+examples/minimal-game/.godot/

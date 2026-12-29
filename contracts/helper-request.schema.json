@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peekaboo.local/contracts/helper-request.schema.json",
+  "title": "peekaboo-ctl helper request",
+  "description": "One JSON request per connection on /run/peekaboo-ctl/control.sock (root:peekaboo 0660, socket-activated). Total request size is at most 4 KiB. No paths, units or argv appear in requests.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "game_id", "server_id", "action"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "game_id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$" },
+    "server_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "action": {
+      "enum": [
+        "restart",
+        "apply_pending",
+        "rollback",
+        "discard_pending",
+        "logs",
+        "probe",
+        "hold_set",
+        "hold_clear"
+      ]
+    },
+    "force": { "type": "boolean", "default": false },
+    "reason": { "type": "string", "maxLength": 500 },
+    "actor": { "type": "string", "maxLength": 128 }
+  }
+}
