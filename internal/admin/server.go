@@ -57,6 +57,7 @@ type Config struct {
 	// any value other than "http" uses HTTPS.
 	TailscaleProtocol string
 	Dev               bool
+	DevLogin          string
 	Grants            config.Grants
 	UI                fs.FS
 	Now               func() time.Time
@@ -86,6 +87,7 @@ type Server struct {
 	tailscale   string
 	scheme      string
 	dev         bool
+	devLogin    string
 	grants      config.Grants
 	ui          fs.FS
 	now         func() time.Time
@@ -139,6 +141,7 @@ func New(cfg Config) *Server {
 		tailscale:   strings.TrimSpace(cfg.TailscaleHost),
 		scheme:      scheme,
 		dev:         cfg.Dev,
+		devLogin:    strings.TrimSpace(cfg.DevLogin),
 		grants:      cfg.Grants,
 		ui:          cfg.UI,
 		now:         cfg.Now,
@@ -398,6 +401,9 @@ func (s *Server) authenticate(r *http.Request) (login string, status int, reason
 		return firstNonEmpty(r.Header.Get(HeaderLogin)), http.StatusForbidden, "forbidden"
 	}
 	login = strings.TrimSpace(r.Header.Get(HeaderLogin))
+	if login == "" && s.dev && s.devLogin != "" {
+		login = s.devLogin
+	}
 	if login == "" {
 		return "", http.StatusUnauthorized, "unauthorized"
 	}

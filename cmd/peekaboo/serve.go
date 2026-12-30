@@ -48,14 +48,15 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		configPath  = fs.String("config", "", "path to peekaboo.toml (defaults if empty)")
-		dev         = fs.Bool("dev", false, "enable development mode (loopback admin only)")
-		devAuth     stringList
-		listenAdmin = fs.String("listen-admin", "", "override [listen].admin")
-		dbPath      = fs.String("db", "", "override [db].path")
-		noUI        = fs.Bool("no-ui", false, "serve API only (no embedded UI)")
-		helperSock  = fs.String("helper-socket", ops.DefaultHelperSocket, "peekaboo-ctl socket path (empty disables the helper)")
-		adaptersDir = fs.String("adapters-dir", ops.DefaultAdaptersDir, "adapter config directory")
+		configPath   = fs.String("config", "", "path to peekaboo.toml (defaults if empty)")
+		dev          = fs.Bool("dev", false, "enable development mode (loopback admin only)")
+		devAuth      stringList
+		devLoginFlag = fs.String("dev-login", "", "development login fallback when Tailscale-User-Login is missing (dev mode only)")
+		listenAdmin  = fs.String("listen-admin", "", "override [listen].admin")
+		dbPath       = fs.String("db", "", "override [db].path")
+		noUI         = fs.Bool("no-ui", false, "serve API only (no embedded UI)")
+		helperSock   = fs.String("helper-socket", ops.DefaultHelperSocket, "peekaboo-ctl socket path (empty disables the helper)")
+		adaptersDir  = fs.String("adapters-dir", ops.DefaultAdaptersDir, "adapter config directory")
 	)
 	fs.Var(&devAuth, "dev-auth", "development grant: login:role or login:role@game (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -105,6 +106,11 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 			return 1
 		}
 		devGrants = parsed
+	}
+	devLogin := strings.TrimSpace(*devLoginFlag)
+	if devLogin != "" && !cfg.Dev {
+		fmt.Fprintln(stderr, "peekaboo serve: --dev-login requires dev mode")
+		return 1
 	}
 	grants, err := config.LoadRoles(cfg.RolesFile)
 	if err != nil {
@@ -214,6 +220,7 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 		TailscaleHost:     cfg.TailscaleHost,
 		TailscaleProtocol: cfg.TailscaleProtocol,
 		Dev:               cfg.Dev,
+		DevLogin:          devLogin,
 		Grants:            grants,
 		Logger:            logger,
 		Commands:          cmdMgr,

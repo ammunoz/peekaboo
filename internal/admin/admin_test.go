@@ -117,6 +117,11 @@ func newHarness(t *testing.T, grants config.Grants, dev bool, st *store.Store, h
 
 func newHarnessProto(t *testing.T, grants config.Grants, dev bool, st *store.Store, h *hub.Hub, protocol string) *harness {
 	t.Helper()
+	return newHarnessDevLogin(t, grants, dev, "", st, h, protocol)
+}
+
+func newHarnessDevLogin(t *testing.T, grants config.Grants, dev bool, devLogin string, st *store.Store, h *hub.Hub, protocol string) *harness {
+	t.Helper()
 	if st == nil {
 		st, h, _ = seed(t)
 	}
@@ -126,6 +131,7 @@ func newHarnessProto(t *testing.T, grants config.Grants, dev bool, st *store.Sto
 		TailscaleHost:     tsHost,
 		TailscaleProtocol: protocol,
 		Dev:               dev,
+		DevLogin:          devLogin,
 		Grants:            grants,
 		UI:                web.FS(),
 		Heartbeat:         30 * time.Millisecond,
@@ -281,6 +287,77 @@ func TestDevModeAuth(t *testing.T) {
 	})
 	if rec.Code != 404 { // CSRF passed; group does not exist
 		t.Fatalf("dev POST status = %d %s, want 404 after CSRF", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDevLoginFallback(t *testing.T) {
+	st, h, _ := seed(t)
+	grants := config.Grants{{Login: "alice", Game: gameA, Role: config.RoleViewer}}
+
+	// Without the flag a header-less request is still 401, even in dev mode.
+	noFlag := newHarness(t, grants, true, st, h)
+	if rec := noFlag.request("GET", "/api/v1/me", reqOpts{}); rec.Code != 401 {
+		t.Fatalf("dev without dev-login = %d, want 401", rec.Code)
+	}
+	// The fallback is ignored outside dev mode.
+	nonDev := newHarnessDevLogin(t, grants, false, "dev", st, h, "")
+	if rec := nonDev.request("GET", "/api/v1/me", reqOpts{}); rec.Code != 401 {
+		t.Fatalf("non-dev with dev-login = %d, want 401", rec.Code)
+	}
+
+	hs := newHarnessDevLogin(t, grants, true, "dev", st, h, "")
+	rec := hs.request("GET", "/api/v1/me", reqOpts{})
+	if rec.Code != 200 {
+		t.Fatalf("header-less dev-login /me = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	m := decodeJSON(t, rec)
+	if m["login"] != "dev" {
+		t.Fatalf("fallback login = %v, want dev", m["login"])
+	}
+	if len(m["grants"].([]any)) != 0 {
+		t.Fatalf("fallback granted roles by itself: %v", m["grants"])
+	}
+
+	// An explicit header wins over the fallback.
+	rec = hs.request("GET", "/api/v1/me", reqOpts{login: "alice"})
+	if rec.Code != 200 {
+		t.Fatalf("explicit header /me = %d %s", rec.Code, rec.Body.String())
+	}
+	m = decodeJSON(t, rec)
+	if m["login"] != "alice" || len(m["grants"].([]any)) != 1 {
+		t.Fatalf("explicit header did not override fallback: %v", m)
+	}
+
+	// Peer, Funnel and Host checks still run before the fallback.
+	for _, tc := range []struct {
+		name string
+		opts reqOpts
+	}{
+		{"non-loopback", reqOpts{remote: "10.0.0.9:1234"}},
+		{"funnel header", reqOpts{funnel: true}},
+		{"foreign host", reqOpts{host: "evil.example:8787"}},
+	} {
+		if rec := hs.request("GET", "/api/v1/me", tc.opts); rec.Code != 403 {
+			t.Fatalf("%s with dev-login = %d, want 403", tc.name, rec.Code)
+		}
+	}
+
+	// A mutation still requires Origin and CSRF.
+	body := `{"status":"resolved"}`
+	path := "/api/v1/games/" + gameA + "/errors/whatever/status"
+	if rec := hs.request("POST", path, reqOpts{body: body}); rec.Code != 403 {
+		t.Fatalf("mutation without Origin/CSRF = %d, want 403", rec.Code)
+	}
+	csrf := decodeJSON(t, hs.request("GET", "/api/v1/me", reqOpts{}))["csrf"].(string)
+	if rec := hs.request("POST", path, reqOpts{body: body, headers: map[string]string{
+		"Origin": "http://127.0.0.1:8787",
+	}}); rec.Code != 403 {
+		t.Fatalf("mutation without CSRF = %d, want 403", rec.Code)
+	}
+	if rec := hs.request("POST", path, reqOpts{body: body, headers: map[string]string{
+		"Origin": "http://127.0.0.1:8787", admin.HeaderCSRF: csrf,
+	}}); rec.Code != 404 {
+		t.Fatalf("mutation with Origin and CSRF = %d %s, want 404 after CSRF", rec.Code, rec.Body.String())
 	}
 }
 

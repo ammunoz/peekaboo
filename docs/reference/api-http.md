@@ -15,6 +15,11 @@ Every `/api/v1` request must arrive on the loopback admin listener with:
 Missing identity → `401 {"error":"unauthorized"}`. Non-loopback peer, funnel header or bad Host →
 `403 {"error":"forbidden"}`.
 
+In dev mode only, `serve --dev-login <login>` makes a missing `Tailscale-User-Login` header fall
+back to `<login>`. It is for local development only: the loopback peer, Funnel and `Host` checks
+still apply, an explicit `Tailscale-User-Login` header always wins, and the fallback grants no role
+by itself (`--dev-auth` still grants roles).
+
 `GET /api/v1/me` returns the per-user CSRF token:
 
 ```json
