@@ -7,6 +7,7 @@ import { Button, EmptyState, ErrorNotice, Loading, Pill } from "./ui";
 import { canModerate, healthMeta, humanizeId, plural, summarizeServers } from "./format";
 import { OverviewScreen } from "./screens/Overview";
 import { CrashesScreen } from "./screens/Crashes";
+import { FeedbackScreen } from "./screens/Feedback";
 import { AuditScreen } from "./screens/Audit";
 import { PlaceholderScreen } from "./screens/Placeholder";
 import { AllGamesScreen } from "./screens/AllGames";
@@ -80,6 +81,7 @@ const SCREEN_TITLES: Record<string, string> = {
   departures: "Departures",
   players: "Players",
   engagement: "Engagement",
+  feedback: "Feedback",
   explore: "Explore",
   operations: "Operations",
   alerts: "Alerts",
@@ -109,6 +111,8 @@ function screenSubtitle(screen: string, game: NavGame, server: string): string {
       return "Players and seats seen in range, with per-player detail and departures.";
     case "engagement":
       return "Funnel, departures and active time over the selected range.";
+    case "feedback":
+      return `What players told ${game.display_name || game.game_id}, by form. Select any bar to filter everything on the page.`;
     case "explore":
       return "Query events by measure, split and filters.";
     case "matches":
@@ -164,9 +168,13 @@ export function App() {
   const [route, setRoute] = useState<Route>(() => parseHash());
   const [serverSel, setServerSel] = useState("");
   const [tick, setTick] = useState(0);
+  const [feedbackTick, setFeedbackTick] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [streamState, setStreamState] = useState<StreamState>("connecting");
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const feedbackFirstTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const feedbackTrailingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const feedbackLastRaise = useRef(0);
   const mainRef = useRef<HTMLElement>(null);
 
   // Boot: identity, CSRF token and navigation come from /me and /nav.
@@ -246,6 +254,43 @@ export function App() {
     }, 500);
   }, []);
 
+  const clearFeedbackTimers = useCallback(() => {
+    if (feedbackFirstTimer.current) {
+      clearTimeout(feedbackFirstTimer.current);
+      feedbackFirstTimer.current = undefined;
+    }
+    if (feedbackTrailingTimer.current) {
+      clearTimeout(feedbackTrailingTimer.current);
+      feedbackTrailingTimer.current = undefined;
+    }
+  }, []);
+
+  const raiseFeedbackNow = useCallback(() => {
+    clearFeedbackTimers();
+    feedbackLastRaise.current = Date.now();
+    setFeedbackTick((t) => t + 1);
+  }, [clearFeedbackTimers]);
+
+  const scheduleFeedbackRefresh = useCallback(() => {
+    const now = Date.now();
+    if (feedbackFirstTimer.current || feedbackTrailingTimer.current) return;
+    const since = now - feedbackLastRaise.current;
+    if (feedbackLastRaise.current === 0 || since >= 10000) {
+      feedbackFirstTimer.current = setTimeout(() => {
+        feedbackFirstTimer.current = undefined;
+        feedbackLastRaise.current = Date.now();
+        setFeedbackTick((t) => t + 1);
+      }, 500);
+    } else {
+      const delay = Math.max(0, feedbackLastRaise.current + 10000 - now);
+      feedbackTrailingTimer.current = setTimeout(() => {
+        feedbackTrailingTimer.current = undefined;
+        feedbackLastRaise.current = Date.now();
+        setFeedbackTick((t) => t + 1);
+      }, delay);
+    }
+  }, []);
+
   const games = nav?.games || [];
   const routeGame = route.gameId ? games.find((g) => g.game_id === route.gameId) || null : null;
   const streamGameId = routeGame ? routeGame.game_id : "";
@@ -254,11 +299,19 @@ export function App() {
   useEffect(() => {
     if (boot !== "ready") return;
     setStreamState("connecting");
+    let previousState: StreamState | "" = "";
     const close = openStream(streamGameId, {
-      onEvent: () => scheduleRefresh(),
+      onEvent: (event) => {
+        scheduleRefresh();
+        if (event === "feedback") scheduleFeedbackRefresh();
+      },
       onState: (s) => {
         setStreamState(s);
-        if (s === "live") scheduleRefresh();
+        if (s === "live") {
+          if (previousState === "reconnecting" || previousState === "offline") raiseFeedbackNow();
+          scheduleRefresh();
+        }
+        previousState = s;
       },
     });
     return () => {
@@ -267,8 +320,17 @@ export function App() {
         clearTimeout(refreshTimer.current);
         refreshTimer.current = undefined;
       }
+      clearFeedbackTimers();
+      feedbackLastRaise.current = 0;
     };
-  }, [boot, streamGameId, scheduleRefresh]);
+  }, [boot, streamGameId, scheduleRefresh, scheduleFeedbackRefresh, raiseFeedbackNow, clearFeedbackTimers]);
+
+  // Feedback summary is capped, so it refreshes on its own slower cadence.
+  useEffect(() => {
+    if (boot !== "ready" || !streamGameId) return;
+    const id = setInterval(() => raiseFeedbackNow(), 5 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [boot, streamGameId, raiseFeedbackNow]);
 
   // Route normalisation: '#/' with one game enters it; unknown games/screens
   // are redirected to something routable so nothing unknown is rendered.
@@ -453,6 +515,25 @@ export function App() {
         page = <ReleasesScreen key={`${g.game_id}:releases`} game={g} server={serverSel} tick={tick} now={now} />;
       } else if (route.screen === "engagement") {
         page = <EngagementScreen key={`${g.game_id}:engagement`} game={g} server={serverSel} tick={tick} />;
+      } else if (route.screen === "feedback") {
+        page = (
+          <FeedbackScreen
+            key={`${g.game_id}:feedback`}
+            game={g}
+            server={serverSel}
+            tick={feedbackTick}
+            now={now}
+            canModerate={me ? canModerate(me.grants, g.game_id) : false}
+            selectedId={route.sub}
+            onSelect={(id) => {
+              const h = hrefFor(g.game_id, "feedback", id);
+              if (route.sub !== id) {
+                replaceHash(h);
+                setRoute(parseHash());
+              }
+            }}
+          />
+        );
       } else if (route.screen === "explore") {
         page = <ExploreScreen key={`${g.game_id}:explore`} game={g} />;
       } else {
@@ -596,6 +677,7 @@ export function App() {
             <nav class="nav" aria-label="Dashboard sections">
               {routeGame.screens.map((id) => {
                 const active = activeScreen === id;
+                const badge = routeGame.badges?.[id] || 0;
                 return (
                   <button
                     key={id}
@@ -606,6 +688,11 @@ export function App() {
                   >
                     <Icon name={screenIcon(id)} />
                     <span>{screenTitle(id)}</span>
+                    {badge > 0 && (
+                      <span class="fb-badge" title="Comments to review">
+                        {badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}

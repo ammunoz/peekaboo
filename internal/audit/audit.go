@@ -55,12 +55,10 @@ func (w *Writer) WithClock(now func() time.Time) *Writer {
 	return w
 }
 
-// Write stores e. Remote and RequestID are merged into the params object under
-// reserved keys so the baseline schema stays unchanged.
-func (w *Writer) Write(ctx context.Context, e Entry) error {
-	if w == nil || w.st == nil {
-		return nil
-	}
+// Build prepares e as a store audit row without inserting it. Remote and
+// RequestID are merged into the params object under reserved keys so the
+// baseline schema stays unchanged.
+func (w *Writer) Build(e Entry) (store.AuditEntry, error) {
 	if strings.TrimSpace(e.Actor) == "" {
 		e.Actor = "anonymous"
 	}
@@ -70,14 +68,18 @@ func (w *Writer) Write(ctx context.Context, e Entry) error {
 	switch e.Result {
 	case "", "ok", "denied", "error":
 	default:
-		return fmt.Errorf("audit: invalid result %q", e.Result)
+		return store.AuditEntry{}, fmt.Errorf("audit: invalid result %q", e.Result)
 	}
 	if e.At == 0 {
-		e.At = w.now().UnixMilli()
+		now := time.Now
+		if w != nil && w.now != nil {
+			now = w.now
+		}
+		e.At = now().UnixMilli()
 	}
 	params, err := marshalParams(e.Params)
 	if err != nil {
-		return err
+		return store.AuditEntry{}, err
 	}
 	if e.Remote != "" {
 		params[ParamRemote] = e.Remote
@@ -87,9 +89,9 @@ func (w *Writer) Write(ctx context.Context, e Entry) error {
 	}
 	raw, err := json.Marshal(params)
 	if err != nil {
-		return fmt.Errorf("audit: encode params: %w", err)
+		return store.AuditEntry{}, fmt.Errorf("audit: encode params: %w", err)
 	}
-	return w.st.InsertAudit(ctx, store.AuditEntry{
+	return store.AuditEntry{
 		At:       e.At,
 		Actor:    e.Actor,
 		Role:     e.Role,
@@ -99,7 +101,20 @@ func (w *Writer) Write(ctx context.Context, e Entry) error {
 		Target:   e.Target,
 		Params:   string(raw),
 		Result:   e.Result,
-	})
+	}, nil
+}
+
+// Write stores e. Remote and RequestID are merged into the params object under
+// reserved keys so the baseline schema stays unchanged.
+func (w *Writer) Write(ctx context.Context, e Entry) error {
+	if w == nil || w.st == nil {
+		return nil
+	}
+	a, err := w.Build(e)
+	if err != nil {
+		return err
+	}
+	return w.st.InsertAudit(ctx, a)
 }
 
 func marshalParams(v any) (map[string]any, error) {

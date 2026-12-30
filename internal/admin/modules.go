@@ -92,6 +92,9 @@ func screensFor(role string, caps []string, hasOps bool) []string {
 	if has("players") {
 		screens = append(screens, "players", "engagement")
 	}
+	if has("feedback") {
+		screens = append(screens, "feedback")
+	}
 	// Alerts and releases are core screens, always available.
 	screens = append(screens, "alerts", "releases")
 	if config.RoleRank(role) >= config.RoleRank(config.RoleOperator) {

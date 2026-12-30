@@ -33,6 +33,7 @@ export interface NavGame {
   servers: NavServer[];
   capabilities: string[];
   screens: string[];
+  badges?: Record<string, number>;
 }
 
 export interface Nav {
@@ -421,6 +422,186 @@ export interface EngagementResponse {
   funnel: { step: string; count: number }[];
   departures: { ts: number; count: number }[];
   activity: { ts: number; active_ms: number }[];
+}
+
+export interface FeedbackQuestion {
+  key: string;
+  type: string;
+  label?: string;
+  min?: number;
+  max?: number;
+  max_len?: number;
+  values?: string[];
+}
+
+export interface FeedbackFormDefinition {
+  id: string;
+  version: number;
+  label?: string;
+  headline?: string;
+  anonymous?: boolean;
+  questions: FeedbackQuestion[];
+}
+
+export interface FeedbackFormVersion {
+  version: number;
+  current: boolean;
+  definition: FeedbackFormDefinition;
+  responses: number;
+  first_seen_at: number;
+}
+
+export interface FeedbackForm {
+  id: string;
+  label: string;
+  versions: FeedbackFormVersion[];
+}
+
+export interface FeedbackFormsResponse {
+  game_id: string;
+  forms: FeedbackForm[];
+}
+
+export interface FeedbackHeadline {
+  key: string;
+  mean: number | null;
+  n: number;
+  min: number | null;
+  max: number | null;
+  delta: number | null;
+}
+
+export interface FeedbackKPIs {
+  responses: number;
+  responses_unfiltered: number;
+  prompts: number;
+  prompts_answered: number;
+  headline: FeedbackHeadline | null;
+  comments: number;
+  to_review: number;
+}
+
+export interface FeedbackTrendPoint {
+  from: number;
+  to: number;
+  n: number;
+  mean: number | null;
+}
+
+export interface FeedbackTrend {
+  step_days: number;
+  points: FeedbackTrendPoint[];
+}
+
+export interface FeedbackBreakdownRow {
+  key: string;
+  label: string;
+  n: number;
+  mean: number | null;
+}
+
+export interface FeedbackBreakdown {
+  activity: FeedbackBreakdownRow[];
+  release: FeedbackBreakdownRow[];
+  platform: FeedbackBreakdownRow[];
+}
+
+export interface FeedbackBucketCount {
+  i: number;
+  label: string;
+  n: number;
+}
+
+export interface FeedbackQuestionSummary {
+  key: string;
+  type: string;
+  label: string;
+  answered: number;
+  skipped: number;
+  mean?: number | null;
+  median?: number | null;
+  p10?: number | null;
+  p90?: number | null;
+  yes_pct?: number | null;
+  buckets?: FeedbackBucketCount[];
+}
+
+export interface FeedbackFacets {
+  activity: string[];
+  release: string[];
+  platform: string[];
+}
+
+export interface FeedbackReleaseMarker {
+  release: string;
+  first_seen: number;
+}
+
+export interface FeedbackSummaryResponse {
+  game_id: string;
+  source: string;
+  form: string;
+  version: number;
+  range: string;
+  truncated: boolean;
+  truncated_previous: boolean;
+  kpis: FeedbackKPIs;
+  trend: FeedbackTrend | null;
+  breakdown: FeedbackBreakdown | null;
+  questions: FeedbackQuestionSummary[];
+  facets: FeedbackFacets;
+  releases: FeedbackReleaseMarker[];
+}
+
+export interface FeedbackResponseItem {
+  id: number;
+  occurred_at: number;
+  form: string;
+  version: number;
+  source: string;
+  answers: Record<string, unknown>;
+  has_comment: boolean;
+  reviewed_at: number | null;
+  reviewed_by: string;
+  activity: string;
+  release: string;
+  platform: string;
+  room_id: string;
+  match_id: string;
+  round: number | null;
+  player_ref: string;
+  anonymous: boolean;
+}
+
+export interface FeedbackResponsesResponse {
+  responses: FeedbackResponseItem[];
+  next_cursor: string | null;
+  total: number;
+}
+
+export interface FeedbackResponseDetailResponse {
+  game_id: string;
+  source: string;
+  response: FeedbackResponseItem;
+}
+
+export interface FeedbackQueryOptions {
+  form: string;
+  version: number;
+  range?: string;
+  server?: string;
+  activity?: string;
+  release?: string;
+  platform?: string;
+  answers?: Record<string, number>;
+}
+
+export interface FeedbackResponsesOptions extends FeedbackQueryOptions {
+  comments?: boolean;
+  to_review?: boolean;
+  q?: string;
+  limit?: number;
+  cursor?: string;
 }
 
 export type ExploreMeasure = "count" | "unique_players";
@@ -883,6 +1064,7 @@ const MESSAGES: Record<string, string> = {
   invalid_for_s: "The for duration must be between 0 and 604800 seconds.",
   invalid_hold_s: "The hold duration must be between 0 and 604800 seconds.",
   invalid_request: "The request was not valid.",
+  invalid_filter: "That filter is not valid.",
 };
 
 export function apiErrorMessage(err: unknown): string {
@@ -967,6 +1149,29 @@ function query(params: Record<string, string | number | undefined | null>): stri
     if (v === undefined || v === null || v === "") continue;
     q.set(k, String(v));
   }
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+function feedbackQuery(opts: FeedbackResponsesOptions): string {
+  const q = new URLSearchParams();
+  q.set("form", opts.form);
+  q.set("version", String(opts.version));
+  q.set("range", opts.range || "30d");
+  for (const key of ["server", "activity", "release", "platform"] as const) {
+    const value = opts[key];
+    if (value) q.set(key, value);
+  }
+  if (opts.answers) {
+    for (const key of Object.keys(opts.answers).sort()) {
+      q.append("answer", `${key}:${opts.answers[key]}`);
+    }
+  }
+  if (opts.comments) q.set("comments", "1");
+  if (opts.to_review) q.set("to_review", "1");
+  if (opts.q) q.set("q", opts.q);
+  if (opts.limit) q.set("limit", String(opts.limit));
+  if (opts.cursor) q.set("cursor", opts.cursor);
   const s = q.toString();
   return s ? `?${s}` : "";
 }
@@ -1146,6 +1351,42 @@ export const api = {
         server: opts.server,
         range: opts.range || "7d",
       })}`,
+    );
+  },
+
+  getFeedbackForms(gameId: string): Promise<FeedbackFormsResponse> {
+    return request<FeedbackFormsResponse>(`/api/v1/games/${enc(gameId)}/feedback/forms`);
+  },
+
+  getFeedbackSummary(gameId: string, opts: FeedbackQueryOptions): Promise<FeedbackSummaryResponse> {
+    return request<FeedbackSummaryResponse>(
+      `/api/v1/games/${enc(gameId)}/feedback/summary${feedbackQuery(opts)}`,
+    );
+  },
+
+  getFeedbackResponses(gameId: string, opts: FeedbackResponsesOptions): Promise<FeedbackResponsesResponse> {
+    return request<FeedbackResponsesResponse>(
+      `/api/v1/games/${enc(gameId)}/feedback/responses${feedbackQuery(opts)}`,
+    );
+  },
+
+  getFeedbackResponse(gameId: string, id: number | string): Promise<FeedbackResponseDetailResponse> {
+    return request<FeedbackResponseDetailResponse>(
+      `/api/v1/games/${enc(gameId)}/feedback/responses/${enc(String(id))}`,
+    );
+  },
+
+  setFeedbackReviewed(gameId: string, id: number | string, reviewed: boolean): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/api/v1/games/${enc(gameId)}/feedback/responses/${enc(String(id))}/review`,
+      { method: "POST", body: JSON.stringify({ reviewed }) },
+    );
+  },
+
+  deleteFeedbackResponse(gameId: string, id: number | string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/api/v1/games/${enc(gameId)}/feedback/responses/${enc(String(id))}`,
+      { method: "DELETE" },
     );
   },
 

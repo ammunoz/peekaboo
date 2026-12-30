@@ -25,6 +25,7 @@ const SYMBOLS: Record<string, string> = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 13 9 5 9-5"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  message: '<path d="M21 12a8 8 0 0 1-8 8H4l1.8-3.2A8 8 0 1 1 21 12z"/><path d="M9 11h7M9 14h4"/>',
   send: '<path d="M21 3 3 10l7 3 3 7 8-17z"/><path d="M10 13 21 3"/>',
 };
 
@@ -61,6 +62,7 @@ const SCREEN_ICONS: Record<string, string> = {
   participation: "activity",
   players: "user",
   engagement: "activity",
+  feedback: "message",
   crashes: "bug",
   releases: "layers",
   explore: "explore",

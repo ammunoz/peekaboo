@@ -60,13 +60,24 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 			s.ops != nil && s.ops.HasDedicatedAdapter(r.Context(), g.GameID)
 		screens := screensFor(role, caps, hasOps)
 		servers := s.navServers(r.Context(), g.GameID)
-		out = append(out, map[string]any{
+		item := map[string]any{
 			"game_id":      g.GameID,
 			"display_name": g.DisplayName,
 			"servers":      servers,
 			"capabilities": caps,
 			"screens":      screens,
-		})
+		}
+		for _, c := range caps {
+			if c == "feedback" {
+				if n, err := s.st.CountFeedbackToReview(r.Context(), g.GameID); err != nil {
+					s.logger.Error("count feedback to review", "err", err, "game_id", g.GameID)
+				} else {
+					item["badges"] = map[string]any{"feedback": n}
+				}
+				break
+			}
+		}
+		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"games": out})
 }
