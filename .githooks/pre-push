@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Block pushes that contain names from the local private-name list.
+set -euo pipefail
+
+self="${BASH_SOURCE[0]}"
+if resolved="$(readlink -f -- "$self" 2>/dev/null)"; then
+  self="$resolved"
+fi
+here="$(cd "$(dirname -- "$self")" && pwd)"
+exec "$here/../scripts/private-names.sh" "$@"

@@ -19,7 +19,7 @@ define require_tools
 endef
 
 .PHONY: build dist web test test-go test-godot conformance demo example-sync dev docs-check \
-	check verify shellcheck actionlint vuln secrets test-race image-test release-check
+	check verify shellcheck actionlint vuln secrets test-race image-test release-check hooks test-hooks
 
 build: web
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o $(BIN)/peekaboo ./cmd/peekaboo
@@ -101,6 +101,7 @@ check:
 	$(MAKE) shellcheck
 	$(MAKE) actionlint
 	$(MAKE) docs-check
+	$(MAKE) test-hooks
 	$(GO) test ./...
 
 verify:
@@ -125,6 +126,14 @@ shellcheck:
 actionlint:
 	$(call require_tools,go)
 	$(ACTIONLINT)
+
+hooks:
+	$(call require_tools,git)
+	git config core.hooksPath .githooks
+
+test-hooks:
+	$(call require_tools,git)
+	./scripts/test-hooks.sh
 
 vuln:
 	$(call require_tools,go)
