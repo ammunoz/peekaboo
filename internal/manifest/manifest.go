@@ -60,6 +60,28 @@ type Manifest struct {
 	StandardCommands []string          `json:"standard_commands"`
 	Client           *Client           `json:"client"`
 	Reports          []json.RawMessage `json:"reports"`
+	Feedback         []FeedbackForm    `json:"feedback"`
+}
+
+// FeedbackForm is one versioned player feedback form declaration.
+type FeedbackForm struct {
+	ID        string             `json:"id"`
+	Version   int                `json:"version"`
+	Label     string             `json:"label,omitempty"`
+	Headline  string             `json:"headline,omitempty"`
+	Anonymous bool               `json:"anonymous,omitempty"`
+	Questions []FeedbackQuestion `json:"questions"`
+}
+
+// FeedbackQuestion is one question in a feedback form.
+type FeedbackQuestion struct {
+	Key    string   `json:"key"`
+	Type   string   `json:"type"`
+	Label  string   `json:"label,omitempty"`
+	Min    *int64   `json:"min,omitempty"`
+	Max    *int64   `json:"max,omitempty"`
+	MaxLen *int     `json:"max_len,omitempty"`
+	Values []string `json:"values,omitempty"`
 }
 
 // Field is one declared field, event prop or command arg.
@@ -245,6 +267,34 @@ func Hash(data []byte) (string, error) {
 	}
 	sum := sha256.Sum256(c)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// FeedbackForm returns the form with the given id and version, or nil.
+func (m *Manifest) FeedbackForm(id string, version int) *FeedbackForm {
+	for i := range m.Feedback {
+		f := &m.Feedback[i]
+		if f.ID == id && f.Version == version {
+			return f
+		}
+	}
+	return nil
+}
+
+// FeedbackDefinition returns the canonical JSON definition and its hash.
+func FeedbackDefinition(f FeedbackForm) (definition, hash string, err error) {
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return "", "", err
+	}
+	c, err := Canonical(raw)
+	if err != nil {
+		return "", "", err
+	}
+	h, err := Hash(c)
+	if err != nil {
+		return "", "", err
+	}
+	return string(c), h, nil
 }
 
 // ActivityDefinitionHash hashes one activity definition canonically.

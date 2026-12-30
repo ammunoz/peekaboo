@@ -25,8 +25,8 @@ func TestFreshDBMigrates(t *testing.T) {
 	s, _ := openTest(t)
 	ctx := context.Background()
 
-	if v, err := userVersion(s.writer); err != nil || v != 6 {
-		t.Fatalf("user_version = %d, %v; want 6", v, err)
+	if v, err := userVersion(s.writer); err != nil || v != MaxMigrationVersion() {
+		t.Fatalf("user_version = %d, %v; want %d", v, err, MaxMigrationVersion())
 	}
 
 	// Every expected table exists.
@@ -35,7 +35,8 @@ func TestFreshDBMigrates(t *testing.T) {
 		"batches", "samples", "matches", "rounds", "round_players", "departures",
 		"players", "error_groups", "error_events", "commands", "ops_jobs",
 		"audit_log", "alert_rules", "alerts", "agg_hist", "agg_count", "agg_dirty",
-		"agg_rollup",
+		"agg_rollup", "feedback_forms", "feedback_responses", "feedback_answers",
+		"feedback_prompts", "feedback_deleted",
 	}
 	for _, tbl := range tables {
 		var name string
@@ -94,8 +95,8 @@ func TestReopenIsNoOp(t *testing.T) {
 		t.Fatalf("GetGame after reopen = %+v, %v", g, err)
 	}
 	v, err := userVersion(s2.writer)
-	if err != nil || v != 6 {
-		t.Fatalf("user_version after reopen = %d, %v", v, err)
+	if err != nil || v != MaxMigrationVersion() {
+		t.Fatalf("user_version after reopen = %d, %v; want %d", v, err, MaxMigrationVersion())
 	}
 	// No upgrade happened, so no snapshot was created.
 	if matches, _ := filepath.Glob(path + "*.bak*"); len(matches) != 0 {

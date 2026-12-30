@@ -127,3 +127,100 @@ func TestCLIAddCommands(t *testing.T) {
 		t.Fatalf("audit rows = %+v, err=%v", rows, err)
 	}
 }
+
+func TestCLIManifestRegistersFeedbackForms(t *testing.T) {
+	ctx := context.Background()
+	db := filepath.Join(t.TempDir(), "cli.db")
+	var out, errBuf bytes.Buffer
+	if code := gameCmd(ctx, []string{"add", "--id", "minimal-game", "--name", "Minimal Game", "--db", db}, &out, &errBuf); code != 0 {
+		t.Fatalf("game add exit = %d: %s", code, errBuf.String())
+	}
+
+	writeManifest := func(version int, label string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "minimal-game", "peekaboo.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		caps, _ := m["capabilities"].([]any)
+		m["capabilities"] = append(caps, "feedback")
+		m["feedback"] = []any{map[string]any{
+			"id":      "post_match",
+			"version": version,
+			"label":   label,
+			"questions": []any{
+				map[string]any{"key": "fun", "type": "int", "min": 1, "max": 5},
+			},
+		}}
+		body, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "peekaboo.json")
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	firstFile := writeManifest(1, "Post-match")
+	out.Reset()
+	errBuf.Reset()
+	code := manifestCmd(ctx, []string{"add", "--game", "minimal-game", "--db", db, firstFile}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("manifest add exit = %d: %s", code, errBuf.String())
+	}
+	var manOut map[string]any
+	if err := json.Unmarshal(out.Bytes(), &manOut); err != nil {
+		t.Fatal(err)
+	}
+	firstHash := manOut["hash"].(string)
+
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rows, err := st.ListFeedbackForms(ctx, "minimal-game")
+	if err != nil || len(rows) != 1 || rows[0].FormID != "post_match" || rows[0].Version != 1 {
+		t.Fatalf("forms after first add = %+v, %v", rows, err)
+	}
+	originalDefinition := rows[0].Definition
+
+	// Same version with a changed label fails; the current manifest stays.
+	changedFile := writeManifest(1, "Changed label")
+	out.Reset()
+	errBuf.Reset()
+	code = manifestCmd(ctx, []string{"add", "--game", "minimal-game", "--db", db, changedFile}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("conflicting manifest add exit = %d, want 1", code)
+	}
+	if !strings.Contains(errBuf.String(), "peekaboo manifest add:") {
+		t.Fatalf("conflicting manifest stderr = %q", errBuf.String())
+	}
+	g, err := st.GetGame(ctx, "minimal-game")
+	if err != nil || g.CurrentManifestHash != firstHash {
+		t.Fatalf("current manifest after conflict = %+v, %v", g, err)
+	}
+	stored, err := st.GetFeedbackForm(ctx, "minimal-game", "post_match", 1)
+	if err != nil || stored.Definition != originalDefinition {
+		t.Fatalf("stored form after conflict = %+v, %v", stored, err)
+	}
+
+	// A new version is accepted and both versions are stored.
+	secondFile := writeManifest(2, "Post-match v2")
+	out.Reset()
+	errBuf.Reset()
+	code = manifestCmd(ctx, []string{"add", "--game", "minimal-game", "--db", db, secondFile}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("second version manifest add exit = %d: %s", code, errBuf.String())
+	}
+	rows, err = st.ListFeedbackForms(ctx, "minimal-game")
+	if err != nil || len(rows) != 2 || rows[0].Version != 1 || rows[1].Version != 2 {
+		t.Fatalf("forms after second version = %+v, %v", rows, err)
+	}
+}

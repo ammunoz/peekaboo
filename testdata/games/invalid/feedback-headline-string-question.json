@@ -1,0 +1,28 @@
+{
+  "manifest_version": 1,
+  "game_id": "invalid-case",
+  "display_name": "Invalid Case",
+  "capabilities": [
+    "feedback"
+  ],
+  "feedback": [
+    {
+      "id": "post_match",
+      "version": 1,
+      "questions": [
+        {
+          "key": "fun",
+          "type": "int",
+          "min": 1,
+          "max": 5
+        },
+        {
+          "key": "comment",
+          "type": "string",
+          "max_len": 100
+        }
+      ],
+      "headline": "comment"
+    }
+  ]
+}

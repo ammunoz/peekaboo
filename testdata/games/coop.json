@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "game_id": "coop-gems",
   "display_name": "Coop Gems",
-  "capabilities": ["rooms", "players", "matches", "scores", "participation", "custom_events", "commands"],
+  "capabilities": ["rooms", "players", "matches", "scores", "participation", "custom_events", "commands", "feedback"],
   "player_identity": "seat",
   "labels": {"room": "Lobby", "activity": "Activity"},
   "activities": [
@@ -74,5 +74,21 @@
     "funnel": ["opened", "joined", "started", "finished"],
     "events": []
   },
+  "feedback": [
+    {
+      "id": "post_match",
+      "version": 2,
+      "label": "Post-match",
+      "headline": "fun",
+      "anonymous": false,
+      "questions": [
+        {"key": "fun", "type": "int", "min": 1, "max": 5, "label": "How fun was that match?"},
+        {"key": "length", "type": "enum", "values": ["Too short", "About right", "Too long"], "label": "How was the match length?"},
+        {"key": "again", "type": "bool", "label": "Would you play again?"},
+        {"key": "fair", "type": "float", "min": 0, "max": 10, "label": "How fair did it feel?"},
+        {"key": "comment", "type": "string", "max_len": 1000, "label": "Anything else?"}
+      ]
+    }
+  ],
   "reports": []
 }

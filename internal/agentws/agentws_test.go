@@ -983,6 +983,86 @@ func TestSupersededClose4001(t *testing.T) {
 	}
 }
 
+func feedbackManifest(t *testing.T, version int, label string) []byte {
+	return manifestMap(t, testGame, func(m map[string]any) {
+		caps, _ := m["capabilities"].([]any)
+		m["capabilities"] = append(caps, "feedback")
+		m["feedback"] = []any{map[string]any{
+			"id":      "post_match",
+			"version": version,
+			"label":   label,
+			"questions": []any{
+				map[string]any{"key": "fun", "type": "int", "min": 1, "max": 5},
+			},
+		}}
+	})
+}
+
+func TestDeclarationsRegisterFeedbackForms(t *testing.T) {
+	env := newTestEnv(t, 1766966400000)
+	g := loadGolden(t)
+	addServer(t, env.st, testGame, "prod", "k1", g.Secret, 1)
+	c := dial(t, env.ts, testGame, "prod", "k1", secretBytes(t, g.Secret))
+	c.auth("")
+
+	m1 := feedbackManifest(t, 1, "Post-match")
+	c.helloAndDeclare(m1, nil, "i_fb")
+	ctx := context.Background()
+	rows, err := env.st.ListFeedbackForms(ctx, testGame)
+	if err != nil || len(rows) != 1 || rows[0].FormID != "post_match" || rows[0].Version != 1 {
+		t.Fatalf("forms after first declaration = %+v, %v", rows, err)
+	}
+	firstHash, err := manifest.Hash(m1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	game, err := env.st.GetGame(ctx, testGame)
+	if err != nil || game.CurrentManifestHash != firstHash {
+		t.Fatalf("current manifest after first declaration = %+v, %v", game, err)
+	}
+
+	// The same version with a changed label is rejected and the current manifest stays.
+	mChanged := feedbackManifest(t, 1, "Changed label")
+	if err := c.send("declarations", json.RawMessage(mChanged)); err != nil {
+		t.Fatal(err)
+	}
+	eb := c.expectError()
+	if eb.Code != "invalid_declaration" || eb.Fatal || eb.Ref != "/feedback" {
+		t.Fatalf("conflict error = %+v", eb)
+	}
+	game, err = env.st.GetGame(ctx, testGame)
+	if err != nil || game.CurrentManifestHash != firstHash {
+		t.Fatalf("current manifest after conflict = %+v, %v", game, err)
+	}
+	stored, err := env.st.GetFeedbackForm(ctx, testGame, "post_match", 1)
+	if err != nil || stored.Hash != rows[0].Hash || !strings.Contains(stored.Definition, "Post-match") {
+		t.Fatalf("stored form after conflict = %+v, %v", stored, err)
+	}
+
+	// A new version is accepted and both versions are stored.
+	m2 := feedbackManifest(t, 2, "Post-match v2")
+	secondHash, err := manifest.Hash(m2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.send("declarations", json.RawMessage(m2)); err != nil {
+		t.Fatal(err)
+	}
+	var dok agentws.DeclarationsOKBody
+	c.expectType("declarations_ok", &dok)
+	if dok.SchemaHash != secondHash {
+		t.Fatalf("declarations_ok hash = %s, want %s", dok.SchemaHash, secondHash)
+	}
+	rows, err = env.st.ListFeedbackForms(ctx, testGame)
+	if err != nil || len(rows) != 2 || rows[0].Version != 1 || rows[1].Version != 2 {
+		t.Fatalf("forms after second version = %+v, %v", rows, err)
+	}
+	game, err = env.st.GetGame(ctx, testGame)
+	if err != nil || game.CurrentManifestHash != secondHash {
+		t.Fatalf("current manifest after second version = %+v, %v", game, err)
+	}
+}
+
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool, what string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

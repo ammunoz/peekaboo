@@ -14,7 +14,7 @@
       "type": "array",
       "uniqueItems": true,
       "items": {
-        "enum": ["rooms", "players", "matches", "scores", "participation", "custom_events", "commands"]
+        "enum": ["rooms", "players", "matches", "scores", "participation", "custom_events", "commands", "feedback"]
       }
     },
     "player_identity": { "enum": ["seat", "persistent"], "default": "seat" },
@@ -78,6 +78,11 @@
     "reports": {
       "type": "array",
       "description": "Reserved for future declarative reports; validated as an array and ignored in v1."
+    },
+    "feedback": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/feedbackForm" }
     }
   },
   "allOf": [
@@ -96,6 +101,29 @@
               { "contains": { "const": "players" } }
             ]
           }
+        }
+      }
+    },
+    {
+      "if": { "required": ["feedback"] },
+      "then": {
+        "required": ["capabilities"],
+        "properties": {
+          "capabilities": { "contains": { "const": "feedback" } }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["capabilities"],
+        "properties": {
+          "capabilities": { "contains": { "const": "feedback" } }
+        }
+      },
+      "then": {
+        "required": ["feedback"],
+        "properties": {
+          "feedback": { "minItems": 1 }
         }
       }
     }
@@ -242,6 +270,71 @@
           "additionalProperties": { "$ref": "#/$defs/field" }
         }
       }
+    },
+    "feedbackForm": {
+      "$comment": "The schema cannot express that (id, version) pairs are unique, that headline names an int or float question in the same form, or that string max_len values sum to at most 2000 over a form, or that enum values are at most 64 bytes rather than characters; the validator checks those.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "questions"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "version": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "headline": { "type": "string", "minLength": 1 },
+        "anonymous": { "type": "boolean" },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/feedbackQuestion" }
+        }
+      }
+    },
+    "feedbackQuestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "type"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "allOf": [{ "$ref": "#/$defs/notReservedKey" }]
+        },
+        "type": { "enum": ["bool", "int", "float", "string", "enum"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "min": { "type": "integer", "minimum": -1000000000, "maximum": 1000000000 },
+        "max": { "type": "integer", "minimum": -1000000000, "maximum": 1000000000 },
+        "max_len": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "values": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "enum": ["int", "float"] } }, "required": ["type"] },
+          "then": { "required": ["min", "max"] },
+          "else": {
+            "allOf": [
+              { "not": { "required": ["min"] } },
+              { "not": { "required": ["max"] } }
+            ]
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "string" } }, "required": ["type"] },
+          "then": { "required": ["max_len"] },
+          "else": { "not": { "required": ["max_len"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "enum" } }, "required": ["type"] },
+          "then": { "required": ["values"] },
+          "else": { "not": { "required": ["values"] } }
+        }
+      ]
     },
     "client": {
       "type": "object",

@@ -10,6 +10,7 @@ const RESERVED_KEYS := [
 ]
 const ALLOWED_CAPABILITIES := [
 	"rooms", "players", "matches", "scores", "participation", "custom_events", "commands",
+	"feedback",
 ]
 const ALLOWED_STANDARD_COMMANDS := [
 	"kick", "message", "close_room", "end_round", "drain", "maintenance",
@@ -18,6 +19,7 @@ const ALLOWED_STANDARD_COMMANDS := [
 const WIRE_SUPPORTED := {
 	"core": 1, "gauges": 1, "events": 1, "commands": 1, "error_capture": 1,
 	"rooms": 1, "players": 1, "matches": 1, "scores": 1, "participation": 1,
+	"feedback": 1,
 }
 const MAX_ROOM_FIELDS := 24
 const MAX_PLAYER_FIELDS := 16
@@ -25,16 +27,32 @@ const MAX_EVENT_PROPS := 16
 const MAX_METRICS := 128
 const MAX_COMMANDS := 32
 const MAX_COMMAND_ARGS := 32
+const MAX_FEEDBACK_FORMS := 16
+const MAX_FEEDBACK_QUESTIONS := 16
+const MAX_FEEDBACK_LABEL := 200
+const MAX_FEEDBACK_STRING_LEN := 1000
+const MAX_FEEDBACK_STRING_SUM := 2000
+const MAX_FEEDBACK_ENUM_VALUES := 12
+const MAX_FEEDBACK_ENUM_BYTES := 64
+const MAX_FEEDBACK_VERSION := 1000000
+const MAX_FEEDBACK_NUMBER_VALUE := 1000000000
 const FIELD_TYPES := ["bool", "int", "float", "string", "enum"]
 const STAT_TYPES := ["bool", "int", "float", "string", "enum", "number", "flag"]
 
 static var _game_id_re: RegEx = null
+static var _feedback_id_re: RegEx = null
 
 static func _game_id_regex() -> RegEx:
 	if _game_id_re == null:
 		_game_id_re = RegEx.new()
 		_game_id_re.compile("^[a-z][a-z0-9-]{1,31}$")
 	return _game_id_re
+
+static func _feedback_id_regex() -> RegEx:
+	if _feedback_id_re == null:
+		_feedback_id_re = RegEx.new()
+		_feedback_id_re.compile("^[a-z][a-z0-9_]{0,31}$")
+	return _feedback_id_re
 
 static func is_reserved_key(key: String) -> bool:
 	return RESERVED_KEYS.has(key.to_lower())
@@ -272,6 +290,224 @@ static func _validate_command(path: String, item) -> Dictionary:
 		return _validate_field_map(_join(path, "args"), obj["args"], MAX_COMMAND_ARGS)
 	return {}
 
+static func _check_closed_sorted(path: String, obj: Dictionary, allowed: Array) -> Dictionary:
+	var keys: Array = obj.keys()
+	keys.sort_custom(func(a, b): return str(a) < str(b))
+	for k in keys:
+		if not allowed.has(str(k)):
+			return _val_err(_join(path, str(k)), "unknown field")
+	return {}
+
+static func _validate_feedback_label(path: String, obj: Dictionary) -> Dictionary:
+	if not obj.has("label"):
+		return {}
+	var raw = obj["label"]
+	if typeof(raw) != TYPE_STRING:
+		return _val_err(_join(path, "label"), "must be a string")
+	var s: String = raw
+	if s.strip_edges().is_empty():
+		return _val_err(_join(path, "label"), "must not be empty")
+	if s.length() > MAX_FEEDBACK_LABEL:
+		return _val_err(_join(path, "label"), "must be at most %d characters" % MAX_FEEDBACK_LABEL)
+	return {}
+
+static func _validate_feedback_form(path: String, item) -> Dictionary:
+	if typeof(item) != TYPE_DICTIONARY:
+		return {"error": _val_err(path, "must be an object"), "id": "", "version": 0}
+	var obj: Dictionary = item
+	var closed := _check_closed_sorted(path, obj, ["id", "version", "label", "headline", "anonymous", "questions"])
+	if not closed.is_empty():
+		return {"error": closed, "id": "", "version": 0}
+	if not obj.has("id"):
+		return {"error": _val_err(_join(path, "id"), "missing required field"), "id": "", "version": 0}
+	if typeof(obj["id"]) != TYPE_STRING:
+		return {"error": _val_err(_join(path, "id"), "must be a string"), "id": "", "version": 0}
+	var id: String = obj["id"]
+	if _feedback_id_regex().search(id) == null:
+		return {"error": _val_err(_join(path, "id"), "must match ^[a-z][a-z0-9_]{0,31}$"), "id": "", "version": 0}
+	if not obj.has("version"):
+		return {"error": _val_err(_join(path, "version"), "missing required field"), "id": "", "version": 0}
+	if not _is_int(obj["version"]):
+		return {"error": _val_err(_join(path, "version"), "must be an integer"), "id": "", "version": 0}
+	var version := int(obj["version"])
+	if version < 1 or version > MAX_FEEDBACK_VERSION:
+		return {"error": _val_err(_join(path, "version"), "must be between 1 and %d" % MAX_FEEDBACK_VERSION), "id": "", "version": 0}
+	var label_err := _validate_feedback_label(path, obj)
+	if not label_err.is_empty():
+		return {"error": label_err, "id": "", "version": 0}
+	if obj.has("anonymous") and typeof(obj["anonymous"]) != TYPE_BOOL:
+		return {"error": _val_err(_join(path, "anonymous"), "must be a boolean"), "id": "", "version": 0}
+	var headline := ""
+	if obj.has("headline"):
+		if typeof(obj["headline"]) != TYPE_STRING:
+			return {"error": _val_err(_join(path, "headline"), "must be a string"), "id": "", "version": 0}
+		headline = obj["headline"]
+		if headline.strip_edges().is_empty():
+			return {"error": _val_err(_join(path, "headline"), "must not be empty"), "id": "", "version": 0}
+	if not obj.has("questions"):
+		return {"error": _val_err(_join(path, "questions"), "missing required field"), "id": "", "version": 0}
+	if typeof(obj["questions"]) != TYPE_ARRAY:
+		return {"error": _val_err(_join(path, "questions"), "must be an array"), "id": "", "version": 0}
+	var q_arr: Array = obj["questions"]
+	if q_arr.is_empty():
+		return {"error": _val_err(_join(path, "questions"), "must not be empty"), "id": "", "version": 0}
+	if q_arr.size() > MAX_FEEDBACK_QUESTIONS:
+		return {"error": _val_err(_join(path, "questions"), "at most %d questions allowed" % MAX_FEEDBACK_QUESTIONS), "id": "", "version": 0}
+	var seen := {}
+	var types := {}
+	var max_len_sum := 0
+	for i in range(q_arr.size()):
+		var qp := "%s.%d" % [_join(path, "questions"), i]
+		var qr := _validate_feedback_question(qp, q_arr[i])
+		var qerr: Dictionary = qr["error"]
+		if not qerr.is_empty():
+			return {"error": qerr, "id": "", "version": 0}
+		var key: String = qr["key"]
+		var typ: String = qr["type"]
+		if seen.has(key):
+			return {"error": _val_err(_join(qp, "key"), "duplicate question key \"%s\"" % key), "id": "", "version": 0}
+		seen[key] = true
+		types[key] = typ
+		max_len_sum += int(qr["max_len"])
+	if max_len_sum > MAX_FEEDBACK_STRING_SUM:
+		return {"error": _val_err(path, "total string max_len across questions must be at most %d" % MAX_FEEDBACK_STRING_SUM), "id": "", "version": 0}
+	if not headline.is_empty():
+		if not types.has(headline) or (types[headline] != "int" and types[headline] != "float"):
+			return {"error": _val_err(_join(path, "headline"), "must name an int or float question in this form"), "id": "", "version": 0}
+	return {"error": {}, "id": id, "version": version}
+
+static func _validate_feedback_question(path: String, item) -> Dictionary:
+	var result := {"error": {}, "key": "", "type": "", "max_len": 0}
+	if typeof(item) != TYPE_DICTIONARY:
+		result["error"] = _val_err(path, "must be an object")
+		return result
+	var obj: Dictionary = item
+	var closed := _check_closed_sorted(path, obj, ["key", "type", "label", "min", "max", "max_len", "values"])
+	if not closed.is_empty():
+		result["error"] = closed
+		return result
+	if not obj.has("key"):
+		result["error"] = _val_err(_join(path, "key"), "missing required field")
+		return result
+	if typeof(obj["key"]) != TYPE_STRING:
+		result["error"] = _val_err(_join(path, "key"), "must be a string")
+		return result
+	var key: String = obj["key"]
+	if _feedback_id_regex().search(key) == null:
+		result["error"] = _val_err(_join(path, "key"), "must match ^[a-z][a-z0-9_]{0,31}$")
+		return result
+	if is_reserved_key(key):
+		result["error"] = _val_err(_join(path, "key"), "reserved key \"%s\"" % key)
+		return result
+	if not obj.has("type"):
+		result["error"] = _val_err(_join(path, "type"), "missing required field")
+		return result
+	if typeof(obj["type"]) != TYPE_STRING:
+		result["error"] = _val_err(_join(path, "type"), "must be a string")
+		return result
+	var typ: String = obj["type"]
+	if not ["bool", "int", "float", "string", "enum"].has(typ):
+		result["error"] = _val_err(_join(path, "type"), "unknown type \"%s\"" % typ)
+		return result
+	var label_err := _validate_feedback_label(path, obj)
+	if not label_err.is_empty():
+		result["error"] = label_err
+		return result
+	var has_min := obj.has("min")
+	var has_max := obj.has("max")
+	var has_max_len := obj.has("max_len")
+	var has_values := obj.has("values")
+	match typ:
+		"bool":
+			for field in ["min", "max", "max_len", "values"]:
+				if obj.has(field):
+					result["error"] = _val_err(_join(path, field), "not allowed for type \"%s\"" % typ)
+					return result
+		"int", "float":
+			if has_max_len:
+				result["error"] = _val_err(_join(path, "max_len"), "not allowed for type \"%s\"" % typ)
+				return result
+			if has_values:
+				result["error"] = _val_err(_join(path, "values"), "not allowed for type \"%s\"" % typ)
+				return result
+			if not has_min:
+				result["error"] = _val_err(_join(path, "min"), "missing required field")
+				return result
+			if not has_max:
+				result["error"] = _val_err(_join(path, "max"), "missing required field")
+				return result
+			if not _is_int(obj["min"]):
+				result["error"] = _val_err(_join(path, "min"), "must be an integer")
+				return result
+			if not _is_int(obj["max"]):
+				result["error"] = _val_err(_join(path, "max"), "must be an integer")
+				return result
+			var min_val := int(obj["min"])
+			var max_val := int(obj["max"])
+			if min_val < -MAX_FEEDBACK_NUMBER_VALUE or min_val > MAX_FEEDBACK_NUMBER_VALUE:
+				result["error"] = _val_err(_join(path, "min"), "must be between -%d and %d" % [MAX_FEEDBACK_NUMBER_VALUE, MAX_FEEDBACK_NUMBER_VALUE])
+				return result
+			if max_val < -MAX_FEEDBACK_NUMBER_VALUE or max_val > MAX_FEEDBACK_NUMBER_VALUE:
+				result["error"] = _val_err(_join(path, "max"), "must be between -%d and %d" % [MAX_FEEDBACK_NUMBER_VALUE, MAX_FEEDBACK_NUMBER_VALUE])
+				return result
+			if min_val >= max_val:
+				result["error"] = _val_err(_join(path, "max"), "must be greater than min")
+				return result
+		"string":
+			for field in ["min", "max", "values"]:
+				if obj.has(field):
+					result["error"] = _val_err(_join(path, field), "not allowed for type \"%s\"" % typ)
+					return result
+			if not has_max_len:
+				result["error"] = _val_err(_join(path, "max_len"), "missing required field")
+				return result
+			if not _is_int(obj["max_len"]):
+				result["error"] = _val_err(_join(path, "max_len"), "must be an integer")
+				return result
+			var max_len := int(obj["max_len"])
+			if max_len < 1 or max_len > MAX_FEEDBACK_STRING_LEN:
+				result["error"] = _val_err(_join(path, "max_len"), "must be between 1 and %d" % MAX_FEEDBACK_STRING_LEN)
+				return result
+			result["max_len"] = max_len
+		"enum":
+			for field in ["min", "max", "max_len"]:
+				if obj.has(field):
+					result["error"] = _val_err(_join(path, field), "not allowed for type \"%s\"" % typ)
+					return result
+			if not has_values:
+				result["error"] = _val_err(_join(path, "values"), "missing required field")
+				return result
+			if typeof(obj["values"]) != TYPE_ARRAY:
+				result["error"] = _val_err(_join(path, "values"), "must be an array")
+				return result
+			var values: Array = obj["values"]
+			if values.size() < 2:
+				result["error"] = _val_err(_join(path, "values"), "must have at least 2 values")
+				return result
+			if values.size() > MAX_FEEDBACK_ENUM_VALUES:
+				result["error"] = _val_err(_join(path, "values"), "at most %d values allowed" % MAX_FEEDBACK_ENUM_VALUES)
+				return result
+			var seen_values := {}
+			for i in range(values.size()):
+				var vp := "%s.%d" % [_join(path, "values"), i]
+				if typeof(values[i]) != TYPE_STRING:
+					result["error"] = _val_err(vp, "must be a string")
+					return result
+				var s: String = values[i]
+				if s.is_empty():
+					result["error"] = _val_err(vp, "must not be empty")
+					return result
+				if s.to_utf8_buffer().size() > MAX_FEEDBACK_ENUM_BYTES:
+					result["error"] = _val_err(vp, "must be at most %d bytes" % MAX_FEEDBACK_ENUM_BYTES)
+					return result
+				if seen_values.has(s):
+					result["error"] = _val_err(vp, "duplicate value \"%s\"" % s)
+					return result
+				seen_values[s] = true
+	result["key"] = key
+	result["type"] = typ
+	return result
+
 static func validate_dict(root) -> Dictionary:
 	if typeof(root) != TYPE_DICTIONARY:
 		return _val_err("", "manifest must be a JSON object")
@@ -279,7 +515,7 @@ static func validate_dict(root) -> Dictionary:
 	var closed := _check_closed("", obj, [
 		"manifest_version", "game_id", "display_name", "capabilities", "player_identity",
 		"labels", "activities", "round_flags", "metrics", "events", "room_fields",
-		"player_fields", "commands", "standard_commands", "client", "reports",
+		"player_fields", "commands", "standard_commands", "client", "reports", "feedback",
 	])
 	if not closed.is_empty():
 		return closed
@@ -325,6 +561,34 @@ static func validate_dict(root) -> Dictionary:
 			caps[c] = true
 	if caps.has("participation") and (not caps.has("matches") or not caps.has("players")):
 		return _val_err("capabilities", "participation requires matches and players")
+
+	# feedback
+	var has_feedback := obj.has("feedback")
+	if has_feedback and not caps.has("feedback"):
+		return _val_err("capabilities", "\"feedback\" capability required for feedback forms")
+	if caps.has("feedback") and not has_feedback:
+		return _val_err("feedback", "feedback capability requires feedback forms")
+	if has_feedback:
+		if typeof(obj["feedback"]) != TYPE_ARRAY:
+			return _val_err("feedback", "must be an array")
+		var forms: Array = obj["feedback"]
+		if forms.is_empty():
+			return _val_err("feedback", "must not be empty")
+		if forms.size() > MAX_FEEDBACK_FORMS:
+			return _val_err("feedback", "at most %d feedback forms allowed" % MAX_FEEDBACK_FORMS)
+		var seen_forms := {}
+		for i in range(forms.size()):
+			var p := "feedback.%d" % i
+			var fr := _validate_feedback_form(p, forms[i])
+			var ferr: Dictionary = fr["error"]
+			if not ferr.is_empty():
+				return ferr
+			var fid: String = fr["id"]
+			var fver := int(fr["version"])
+			var fk := fid + "@" + str(fver)
+			if seen_forms.has(fk):
+				return _val_err(p + ".id", "duplicate feedback form \"%s\" version %d" % [fid, fver])
+			seen_forms[fk] = true
 
 	# player_identity
 	if obj.has("player_identity"):
@@ -589,6 +853,138 @@ static func parse_dict(data: Dictionary) -> Dictionary:
 	if not v["ok"]:
 		return v
 	return {"ok": true, "manifest": apply_defaults(data), "path": "", "error": ""}
+
+static func find_feedback_form(manifest: Dictionary, form_id: String) -> Dictionary:
+	var forms = manifest.get("feedback", [])
+	if typeof(forms) != TYPE_ARRAY:
+		return {}
+	var best := {}
+	var best_version := -1
+	for f in forms:
+		if typeof(f) != TYPE_DICTIONARY:
+			continue
+		if str(f.get("id", "")) != form_id:
+			continue
+		var ver := int(f.get("version", 0))
+		if best.is_empty() or ver > best_version:
+			best = f
+			best_version = ver
+	return best
+
+static func _feedback_is_space(cp: int) -> bool:
+	if cp == 0x20 or cp == 0x09 or cp == 0x0A or cp == 0x0B or cp == 0x0C or cp == 0x0D:
+		return true
+	if cp == 0x85 or cp == 0xA0 or cp == 0x1680:
+		return true
+	if cp >= 0x2000 and cp <= 0x200A:
+		return true
+	return cp == 0x2028 or cp == 0x2029 or cp == 0x202F or cp == 0x205F or cp == 0x3000
+
+# Remove control characters except newline and tab, then trim Unicode space.
+# Returns {"ok", "text"}; ok is false for invalid surrogate code points.
+static func _clean_feedback_text(raw: String) -> Dictionary:
+	var parts: Array[String] = []
+	for i in range(raw.length()):
+		var cp := raw.unicode_at(i)
+		if cp >= 0xD800 and cp <= 0xDFFF:
+			return {"ok": false, "text": ""}
+		if ((cp >= 0 and cp <= 0x1F) or (cp >= 0x7F and cp <= 0x9F)) and cp != 0x0A and cp != 0x09:
+			continue
+		parts.append(String.chr(cp))
+	var s := "".join(parts)
+	var start := 0
+	var end := s.length()
+	while start < end and _feedback_is_space(s.unicode_at(start)):
+		start += 1
+	while end > start and _feedback_is_space(s.unicode_at(end - 1)):
+		end -= 1
+	return {"ok": true, "text": s.substr(start, end - start)}
+
+# Validate answers against a feedback form. Returns {"ok", "answers", "error"}.
+static func validate_feedback_answers(form: Dictionary, answers: Dictionary) -> Dictionary:
+	if typeof(form) != TYPE_DICTIONARY or typeof(answers) != TYPE_DICTIONARY:
+		return {"ok": false, "answers": {}, "error": "bad_type"}
+	var questions = form.get("questions", [])
+	if typeof(questions) != TYPE_ARRAY:
+		return {"ok": false, "answers": {}, "error": "bad_type"}
+	var declared := {}
+	for q in questions:
+		if typeof(q) == TYPE_DICTIONARY:
+			declared[str(q.get("key", ""))] = q
+	var unknown: Array[String] = []
+	for k in answers.keys():
+		var ks := str(k)
+		if not declared.has(ks):
+			unknown.append(ks)
+	if not unknown.is_empty():
+		unknown.sort()
+		return {"ok": false, "answers": {}, "error": "undeclared_question"}
+	var out := {}
+	for q in questions:
+		if typeof(q) != TYPE_DICTIONARY:
+			continue
+		var key := str(q.get("key", ""))
+		if not answers.has(key):
+			continue
+		var value = answers[key]
+		if typeof(value) == TYPE_NIL:
+			continue
+		var typ := str(q.get("type", ""))
+		match typ:
+			"bool":
+				if typeof(value) != TYPE_BOOL:
+					return {"ok": false, "answers": {}, "error": "bad_type"}
+				out[key] = value
+			"int":
+				var num := 0.0
+				if typeof(value) == TYPE_INT:
+					num = float(value)
+				elif typeof(value) == TYPE_FLOAT:
+					if not is_finite(float(value)) or float(value) != floor(float(value)):
+						return {"ok": false, "answers": {}, "error": "bad_type"}
+					num = float(value)
+				else:
+					return {"ok": false, "answers": {}, "error": "bad_type"}
+				var min_v := float(int(q.get("min", 0)))
+				var max_v := float(int(q.get("max", 0)))
+				if num < min_v or num > max_v:
+					return {"ok": false, "answers": {}, "error": "out_of_range"}
+				out[key] = int(value)
+			"float":
+				if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+					return {"ok": false, "answers": {}, "error": "bad_type"}
+				var fnum := float(value)
+				if not is_finite(fnum):
+					return {"ok": false, "answers": {}, "error": "out_of_range"}
+				var fmin := float(int(q.get("min", 0)))
+				var fmax := float(int(q.get("max", 0)))
+				if fnum < fmin or fnum > fmax:
+					return {"ok": false, "answers": {}, "error": "out_of_range"}
+				out[key] = fnum
+			"enum":
+				if typeof(value) != TYPE_STRING:
+					return {"ok": false, "answers": {}, "error": "bad_type"}
+				var values = q.get("values", [])
+				if typeof(values) != TYPE_ARRAY or not values.has(value):
+					return {"ok": false, "answers": {}, "error": "bad_type"}
+				out[key] = value
+			"string":
+				if typeof(value) != TYPE_STRING:
+					return {"ok": false, "answers": {}, "error": "bad_type"}
+				var cleaned := _clean_feedback_text(value)
+				if not cleaned["ok"]:
+					return {"ok": false, "answers": {}, "error": "bad_type"}
+				var text: String = cleaned["text"]
+				if text.is_empty():
+					continue
+				if text.length() > int(q.get("max_len", 0)):
+					return {"ok": false, "answers": {}, "error": "string_too_long"}
+				out[key] = text
+			_:
+				return {"ok": false, "answers": {}, "error": "bad_type"}
+	if out.is_empty():
+		return {"ok": false, "answers": {}, "error": "no_answers"}
+	return {"ok": true, "answers": out, "error": ""}
 
 # Recursively turn whole-number floats into ints (JSON has one number type;
 # Godot parses all numbers as float). Keeps non-integral floats as floats.

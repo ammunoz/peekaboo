@@ -73,6 +73,17 @@ func (c *connection) handleDeclarations(env *Envelope) {
 	}
 
 	if c.srv.store != nil {
+		if err := c.registerFeedbackForms(m); err != nil {
+			if errors.Is(err, store.ErrFeedbackFormConflict) {
+				_ = c.sendError("invalid_declaration", err.Error(), false, "/feedback")
+			} else {
+				_ = c.sendError("store_error", err.Error(), false, "")
+			}
+			return
+		}
+	}
+
+	if c.srv.store != nil {
 		if err := c.persistDeclarations(m, canonical, hash); err != nil {
 			_ = c.sendError("store_error", err.Error(), false, "")
 			return
@@ -89,6 +100,30 @@ func (c *connection) handleDeclarations(env *Envelope) {
 		SchemaHash: hash,
 		Warnings:   warnings,
 	})
+}
+
+func (c *connection) registerFeedbackForms(m *manifest.Manifest) error {
+	if len(m.Feedback) == 0 {
+		return nil
+	}
+	now := c.srv.nowMS()
+	rows := make([]store.FeedbackFormRow, 0, len(m.Feedback))
+	for _, f := range m.Feedback {
+		def, hash, err := manifest.FeedbackDefinition(f)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, store.FeedbackFormRow{
+			FormID:      f.ID,
+			Version:     f.Version,
+			Hash:        hash,
+			Definition:  def,
+			FirstSeenAt: now,
+		})
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	return c.srv.store.RegisterFeedbackForms(ctx, c.gameID, rows)
 }
 
 func (c *connection) persistDeclarations(m *manifest.Manifest, canonical []byte, hash string) error {

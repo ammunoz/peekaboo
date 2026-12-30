@@ -266,6 +266,27 @@ func manifestCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 1
 	}
 	now := time.Now().UnixMilli()
+	if len(m.Feedback) > 0 {
+		rows := make([]store.FeedbackFormRow, 0, len(m.Feedback))
+		for _, f := range m.Feedback {
+			def, defHash, err := manifest.FeedbackDefinition(f)
+			if err != nil {
+				fmt.Fprintf(stderr, "peekaboo manifest add: %v\n", err)
+				return 1
+			}
+			rows = append(rows, store.FeedbackFormRow{
+				FormID:      f.ID,
+				Version:     f.Version,
+				Hash:        defHash,
+				Definition:  def,
+				FirstSeenAt: now,
+			})
+		}
+		if err := st.RegisterFeedbackForms(ctx, *game, rows); err != nil {
+			fmt.Fprintf(stderr, "peekaboo manifest add: %v\n", err)
+			return 1
+		}
+	}
 	inserted, err := st.PutManifest(ctx, *game, hash, string(canonical), now, "cli")
 	if err != nil {
 		fmt.Fprintf(stderr, "peekaboo manifest add: %v\n", err)

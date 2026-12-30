@@ -130,5 +130,85 @@
   {
     "file": "oversized.json",
     "pointer": ""
+  },
+  {
+    "file": "feedback-unknown-form-field.json",
+    "pointer": "feedback.0.color"
+  },
+  {
+    "file": "feedback-unknown-question-field.json",
+    "pointer": "feedback.0.questions.0.color"
+  },
+  {
+    "file": "feedback-version-zero.json",
+    "pointer": "feedback.0.version"
+  },
+  {
+    "file": "feedback-duplicate-form-version.json",
+    "pointer": "feedback.1.id"
+  },
+  {
+    "file": "feedback-duplicate-question-key.json",
+    "pointer": "feedback.0.questions.1.key"
+  },
+  {
+    "file": "feedback-reserved-question-key.json",
+    "pointer": "feedback.0.questions.0.key"
+  },
+  {
+    "file": "feedback-bad-form-id.json",
+    "pointer": "feedback.0.id"
+  },
+  {
+    "file": "feedback-bad-question-type.json",
+    "pointer": "feedback.0.questions.0.type"
+  },
+  {
+    "file": "feedback-missing-min.json",
+    "pointer": "feedback.0.questions.0.min"
+  },
+  {
+    "file": "feedback-non-integer-min.json",
+    "pointer": "feedback.0.questions.0.min"
+  },
+  {
+    "file": "feedback-min-not-less-than-max.json",
+    "pointer": "feedback.0.questions.0.max"
+  },
+  {
+    "file": "feedback-min-on-bool.json",
+    "pointer": "feedback.0.questions.0.min"
+  },
+  {
+    "file": "feedback-string-missing-max-len.json",
+    "pointer": "feedback.0.questions.0.max_len"
+  },
+  {
+    "file": "feedback-max-len-too-large.json",
+    "pointer": "feedback.0.questions.0.max_len"
+  },
+  {
+    "file": "feedback-max-len-sum-too-large.json",
+    "pointer": "feedback.0"
+  },
+  {
+    "file": "feedback-enum-one-value.json",
+    "pointer": "feedback.0.questions.0.values"
+  },
+  {
+    "file": "feedback-headline-missing-key.json",
+    "pointer": "feedback.0.headline"
+  },
+  {
+    "file": "feedback-headline-string-question.json",
+    "pointer": "feedback.0.headline"
+  },
+  {
+    "file": "feedback-capability-without-forms.json",
+    "pointer": "feedback"
+  },
+  {
+    "file": "feedback-forms-without-capability.json",
+    "pointer": "capabilities"
   }
 ]

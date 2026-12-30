@@ -7,15 +7,18 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
-	gameIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
+	gameIDRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
+	feedbackIDRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
 var allowedCapabilities = map[string]bool{
 	"rooms": true, "players": true, "matches": true, "scores": true,
 	"participation": true, "custom_events": true, "commands": true,
+	"feedback": true,
 }
 
 var allowedStandardCommands = map[string]bool{
@@ -29,6 +32,16 @@ const (
 	maxEventProps   = 16
 	maxMetrics      = 128
 	maxCommands     = 32
+
+	maxFeedbackForms       = 16
+	maxFeedbackQuestions   = 16
+	maxFeedbackLabel       = 200
+	maxFeedbackStringLen   = 1000
+	maxFeedbackStringSum   = 2000
+	maxFeedbackEnumValues  = 12
+	maxFeedbackEnumBytes   = 64
+	maxFeedbackVersion     = 1000000
+	maxFeedbackNumberValue = 1000000000
 )
 
 func join(path, key string) string {
@@ -102,7 +115,7 @@ func validateManifest(v any) *ValidationError {
 	if err := val.checkClosed("", root,
 		"manifest_version", "game_id", "display_name", "capabilities", "player_identity",
 		"labels", "activities", "round_flags", "metrics", "events", "room_fields",
-		"player_fields", "commands", "standard_commands", "client", "reports"); err != nil {
+		"player_fields", "commands", "standard_commands", "client", "reports", "feedback"); err != nil {
 		return err
 	}
 
@@ -168,6 +181,44 @@ func validateManifest(v any) *ValidationError {
 	}
 	if caps["participation"] && (!caps["matches"] || !caps["players"]) {
 		return valErr("capabilities", "participation requires matches and players")
+	}
+
+	// feedback
+	rawFeedback, hasFeedback := root["feedback"]
+	if hasFeedback && !caps["feedback"] {
+		return valErr("capabilities", `"feedback" capability required for feedback forms`)
+	}
+	if caps["feedback"] && !hasFeedback {
+		return valErr("feedback", "feedback capability requires feedback forms")
+	}
+	if hasFeedback {
+		arr, ok := rawFeedback.([]any)
+		if !ok {
+			return valErr("feedback", "must be an array")
+		}
+		if len(arr) == 0 {
+			return valErr("feedback", "must not be empty")
+		}
+		if len(arr) > maxFeedbackForms {
+			return valErr("feedback", fmt.Sprintf("at most %d feedback forms allowed", maxFeedbackForms))
+		}
+		type formKey struct {
+			id      string
+			version int64
+		}
+		seen := map[formKey]bool{}
+		for i, item := range arr {
+			p := idx("feedback", i)
+			id, version, err := val.validateFeedbackForm(p, item)
+			if err != nil {
+				return err
+			}
+			k := formKey{id: id, version: version}
+			if seen[k] {
+				return valErr(p+".id", fmt.Sprintf("duplicate feedback form %q version %d", id, version))
+			}
+			seen[k] = true
+		}
 	}
 
 	// player_identity
@@ -703,6 +754,252 @@ func (v *validator) validateCommand(path string, item any) (string, *ValidationE
 		}
 	}
 	return name, nil
+}
+
+func validateFeedbackLabel(path string, obj map[string]any) *ValidationError {
+	raw, ok := obj["label"]
+	if !ok {
+		return nil
+	}
+	s, ok := asString(raw)
+	if !ok {
+		return valErr(join(path, "label"), "must be a string")
+	}
+	if strings.TrimSpace(s) == "" {
+		return valErr(join(path, "label"), "must not be empty")
+	}
+	if utf8.RuneCountInString(s) > maxFeedbackLabel {
+		return valErr(join(path, "label"), fmt.Sprintf("must be at most %d characters", maxFeedbackLabel))
+	}
+	return nil
+}
+
+func (v *validator) validateFeedbackForm(path string, item any) (string, int64, *ValidationError) {
+	obj, ok := asObject(item)
+	if !ok {
+		return "", 0, valErr(path, "must be an object")
+	}
+	if err := v.checkClosed(path, obj, "id", "version", "label", "headline", "anonymous", "questions"); err != nil {
+		return "", 0, err
+	}
+	idRaw, ok := obj["id"]
+	if !ok {
+		return "", 0, valErr(join(path, "id"), "missing required field")
+	}
+	id, ok := asString(idRaw)
+	if !ok {
+		return "", 0, valErr(join(path, "id"), "must be a string")
+	}
+	if !feedbackIDRe.MatchString(id) {
+		return "", 0, valErr(join(path, "id"), "must match ^[a-z][a-z0-9_]{0,31}$")
+	}
+	verRaw, ok := obj["version"]
+	if !ok {
+		return "", 0, valErr(join(path, "version"), "missing required field")
+	}
+	version, ok := asInt(verRaw)
+	if !ok {
+		return "", 0, valErr(join(path, "version"), "must be an integer")
+	}
+	if version < 1 || version > maxFeedbackVersion {
+		return "", 0, valErr(join(path, "version"), fmt.Sprintf("must be between 1 and %d", maxFeedbackVersion))
+	}
+	if err := validateFeedbackLabel(path, obj); err != nil {
+		return "", 0, err
+	}
+	if raw, ok := obj["anonymous"]; ok {
+		if _, ok := raw.(bool); !ok {
+			return "", 0, valErr(join(path, "anonymous"), "must be a boolean")
+		}
+	}
+	headline := ""
+	if raw, ok := obj["headline"]; ok {
+		headline, ok = asString(raw)
+		if !ok {
+			return "", 0, valErr(join(path, "headline"), "must be a string")
+		}
+		if strings.TrimSpace(headline) == "" {
+			return "", 0, valErr(join(path, "headline"), "must not be empty")
+		}
+	}
+	qRaw, ok := obj["questions"]
+	if !ok {
+		return "", 0, valErr(join(path, "questions"), "missing required field")
+	}
+	qArr, ok := qRaw.([]any)
+	if !ok {
+		return "", 0, valErr(join(path, "questions"), "must be an array")
+	}
+	if len(qArr) < 1 {
+		return "", 0, valErr(join(path, "questions"), "must not be empty")
+	}
+	if len(qArr) > maxFeedbackQuestions {
+		return "", 0, valErr(join(path, "questions"), fmt.Sprintf("at most %d questions allowed", maxFeedbackQuestions))
+	}
+	seen := map[string]bool{}
+	types := map[string]string{}
+	maxLenSum := 0
+	for i, qItem := range qArr {
+		qp := idx(join(path, "questions"), i)
+		key, typ, maxLen, err := v.validateFeedbackQuestion(qp, qItem)
+		if err != nil {
+			return "", 0, err
+		}
+		if seen[key] {
+			return "", 0, valErr(join(qp, "key"), fmt.Sprintf("duplicate question key %q", key))
+		}
+		seen[key] = true
+		types[key] = typ
+		maxLenSum += maxLen
+	}
+	if maxLenSum > maxFeedbackStringSum {
+		return "", 0, valErr(path, fmt.Sprintf("total string max_len across questions must be at most %d", maxFeedbackStringSum))
+	}
+	if headline != "" {
+		typ, ok := types[headline]
+		if !ok || (typ != TypeInt && typ != TypeFloat) {
+			return "", 0, valErr(join(path, "headline"), "must name an int or float question in this form")
+		}
+	}
+	return id, version, nil
+}
+
+func (v *validator) validateFeedbackQuestion(path string, item any) (string, string, int, *ValidationError) {
+	obj, ok := asObject(item)
+	if !ok {
+		return "", "", 0, valErr(path, "must be an object")
+	}
+	if err := v.checkClosed(path, obj, "key", "type", "label", "min", "max", "max_len", "values"); err != nil {
+		return "", "", 0, err
+	}
+	keyRaw, ok := obj["key"]
+	if !ok {
+		return "", "", 0, valErr(join(path, "key"), "missing required field")
+	}
+	key, ok := asString(keyRaw)
+	if !ok {
+		return "", "", 0, valErr(join(path, "key"), "must be a string")
+	}
+	if !feedbackIDRe.MatchString(key) {
+		return "", "", 0, valErr(join(path, "key"), "must match ^[a-z][a-z0-9_]{0,31}$")
+	}
+	if IsReservedKey(key) {
+		return "", "", 0, valErr(join(path, "key"), fmt.Sprintf("reserved key %q", key))
+	}
+	typRaw, ok := obj["type"]
+	if !ok {
+		return "", "", 0, valErr(join(path, "type"), "missing required field")
+	}
+	typ, ok := asString(typRaw)
+	if !ok {
+		return "", "", 0, valErr(join(path, "type"), "must be a string")
+	}
+	switch typ {
+	case TypeBool, TypeInt, TypeFloat, TypeString, TypeEnum:
+	default:
+		return "", "", 0, valErr(join(path, "type"), fmt.Sprintf("unknown type %q", typ))
+	}
+	if err := validateFeedbackLabel(path, obj); err != nil {
+		return "", "", 0, err
+	}
+
+	_, hasMin := obj["min"]
+	_, hasMax := obj["max"]
+	rawMaxLen, hasMaxLen := obj["max_len"]
+	rawValues, hasValues := obj["values"]
+
+	switch typ {
+	case TypeBool:
+		for _, field := range []string{"min", "max", "max_len", "values"} {
+			if _, ok := obj[field]; ok {
+				return "", "", 0, valErr(join(path, field), fmt.Sprintf("not allowed for type %q", typ))
+			}
+		}
+	case TypeInt, TypeFloat:
+		if hasMaxLen {
+			return "", "", 0, valErr(join(path, "max_len"), fmt.Sprintf("not allowed for type %q", typ))
+		}
+		if hasValues {
+			return "", "", 0, valErr(join(path, "values"), fmt.Sprintf("not allowed for type %q", typ))
+		}
+		if !hasMin {
+			return "", "", 0, valErr(join(path, "min"), "missing required field")
+		}
+		if !hasMax {
+			return "", "", 0, valErr(join(path, "max"), "missing required field")
+		}
+		minVal, ok := asInt(obj["min"])
+		if !ok {
+			return "", "", 0, valErr(join(path, "min"), "must be an integer")
+		}
+		maxVal, ok := asInt(obj["max"])
+		if !ok {
+			return "", "", 0, valErr(join(path, "max"), "must be an integer")
+		}
+		if minVal < -maxFeedbackNumberValue || minVal > maxFeedbackNumberValue {
+			return "", "", 0, valErr(join(path, "min"), fmt.Sprintf("must be between -%d and %d", maxFeedbackNumberValue, maxFeedbackNumberValue))
+		}
+		if maxVal < -maxFeedbackNumberValue || maxVal > maxFeedbackNumberValue {
+			return "", "", 0, valErr(join(path, "max"), fmt.Sprintf("must be between -%d and %d", maxFeedbackNumberValue, maxFeedbackNumberValue))
+		}
+		if minVal >= maxVal {
+			return "", "", 0, valErr(join(path, "max"), "must be greater than min")
+		}
+	case TypeString:
+		for _, field := range []string{"min", "max", "values"} {
+			if _, ok := obj[field]; ok {
+				return "", "", 0, valErr(join(path, field), fmt.Sprintf("not allowed for type %q", typ))
+			}
+		}
+		if !hasMaxLen {
+			return "", "", 0, valErr(join(path, "max_len"), "missing required field")
+		}
+		maxLen, ok := asInt(rawMaxLen)
+		if !ok {
+			return "", "", 0, valErr(join(path, "max_len"), "must be an integer")
+		}
+		if maxLen < 1 || maxLen > maxFeedbackStringLen {
+			return "", "", 0, valErr(join(path, "max_len"), fmt.Sprintf("must be between 1 and %d", maxFeedbackStringLen))
+		}
+		return key, typ, int(maxLen), nil
+	case TypeEnum:
+		for _, field := range []string{"min", "max", "max_len"} {
+			if _, ok := obj[field]; ok {
+				return "", "", 0, valErr(join(path, field), fmt.Sprintf("not allowed for type %q", typ))
+			}
+		}
+		if !hasValues {
+			return "", "", 0, valErr(join(path, "values"), "missing required field")
+		}
+		arr, ok := rawValues.([]any)
+		if !ok {
+			return "", "", 0, valErr(join(path, "values"), "must be an array")
+		}
+		if len(arr) < 2 {
+			return "", "", 0, valErr(join(path, "values"), "must have at least 2 values")
+		}
+		if len(arr) > maxFeedbackEnumValues {
+			return "", "", 0, valErr(join(path, "values"), fmt.Sprintf("at most %d values allowed", maxFeedbackEnumValues))
+		}
+		seen := map[string]bool{}
+		for i, item := range arr {
+			s, ok := asString(item)
+			if !ok {
+				return "", "", 0, valErr(idx(join(path, "values"), i), "must be a string")
+			}
+			if s == "" {
+				return "", "", 0, valErr(idx(join(path, "values"), i), "must not be empty")
+			}
+			if len(s) > maxFeedbackEnumBytes {
+				return "", "", 0, valErr(idx(join(path, "values"), i), fmt.Sprintf("must be at most %d bytes", maxFeedbackEnumBytes))
+			}
+			if seen[s] {
+				return "", "", 0, valErr(idx(join(path, "values"), i), fmt.Sprintf("duplicate value %q", s))
+			}
+			seen[s] = true
+		}
+	}
+	return key, typ, 0, nil
 }
 
 func (v *validator) validateClient(raw any) *ValidationError {

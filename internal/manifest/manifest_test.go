@@ -291,6 +291,111 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
+func TestFeedbackManifestParse(t *testing.T) {
+	data := []byte(`{
+		"manifest_version": 1,
+		"game_id": "feedback-game",
+		"display_name": "Feedback Game",
+		"capabilities": ["feedback"],
+		"feedback": [
+			{
+				"id": "post_match",
+				"version": 1,
+				"label": "Post-match",
+				"headline": "fun",
+				"questions": [
+					{"key": "comment", "type": "string", "max_len": 100, "label": "Anything else?"},
+					{"key": "fun", "type": "int", "min": 1, "max": 5, "label": "How fun?"}
+				]
+			},
+			{
+				"id": "post_match",
+				"version": 2,
+				"anonymous": true,
+				"questions": [
+					{"key": "fair", "type": "float", "min": 0, "max": 10}
+				]
+			}
+		]
+	}`)
+	m, err := manifest.Parse(data)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(m.Feedback) != 2 {
+		t.Fatalf("feedback forms = %d, want 2", len(m.Feedback))
+	}
+	v1 := m.FeedbackForm("post_match", 1)
+	if v1 == nil {
+		t.Fatal("FeedbackForm(post_match, 1) = nil")
+	}
+	if len(v1.Questions) != 2 || v1.Questions[0].Key != "comment" || v1.Questions[1].Key != "fun" {
+		t.Fatalf("question order = %+v", v1.Questions)
+	}
+	if v1.Questions[1].Min == nil || *v1.Questions[1].Min != 1 || v1.Questions[1].Max == nil || *v1.Questions[1].Max != 5 {
+		t.Fatalf("min/max = %+v", v1.Questions[1])
+	}
+	v2 := m.FeedbackForm("post_match", 2)
+	if v2 == nil || !v2.Anonymous || v2.Questions[0].Type != manifest.TypeFloat {
+		t.Fatalf("FeedbackForm(post_match, 2) = %+v", v2)
+	}
+	if m.FeedbackForm("post_match", 3) != nil {
+		t.Fatal("FeedbackForm(post_match, 3) should be nil")
+	}
+
+	none, err := os.ReadFile(repoPath("testdata", "games", "single-player.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := manifest.Parse(none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Feedback) != 0 {
+		t.Fatalf("manifest without feedback has %d forms", len(plain.Feedback))
+	}
+}
+
+func TestFeedbackDefinitionHash(t *testing.T) {
+	f1 := manifest.FeedbackForm{
+		ID: "post_match", Version: 1,
+		Questions: []manifest.FeedbackQuestion{
+			{Key: "fun", Type: manifest.TypeInt},
+			{Key: "again", Type: manifest.TypeBool},
+		},
+	}
+	f2 := f1
+	f2.Questions = []manifest.FeedbackQuestion{
+		{Key: "again", Type: manifest.TypeBool},
+		{Key: "fun", Type: manifest.TypeInt},
+	}
+	def1, h1, err := manifest.FeedbackDefinition(f1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def1b, h1b, err := manifest.FeedbackDefinition(f1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h1 != h1b || def1 != def1b {
+		t.Fatalf("definition not deterministic: %q %s vs %q %s", def1, h1, def1b, h1b)
+	}
+	_, h2, err := manifest.FeedbackDefinition(f2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h1 == h2 {
+		t.Fatalf("reordering questions did not change hash: %s", h1)
+	}
+	var decoded manifest.FeedbackForm
+	if err := json.Unmarshal([]byte(def1), &decoded); err != nil {
+		t.Fatalf("definition is not valid JSON: %v", err)
+	}
+	if len(decoded.Questions) != 2 || decoded.Questions[0].Key != "fun" {
+		t.Fatalf("definition round-trip = %+v", decoded)
+	}
+}
+
 func TestReservedKeys(t *testing.T) {
 	for _, k := range []string{"name", "player_name", "display_name", "username", "code", "lobby_code", "room_code", "ip", "ip_address", "address", "token", "session_token", "email", "Name"} {
 		if !manifest.IsReservedKey(k) {
