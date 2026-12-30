@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
@@ -385,6 +386,7 @@ func fullCaps() map[string]int {
 	return map[string]int{
 		"core": 1, "gauges": 1, "events": 1, "commands": 1, "error_capture": 1,
 		"rooms": 1, "players": 1, "matches": 1, "scores": 1, "participation": 1,
+		"feedback": 1,
 	}
 }
 
@@ -1060,6 +1062,670 @@ func TestDeclarationsRegisterFeedbackForms(t *testing.T) {
 	game, err = env.st.GetGame(ctx, testGame)
 	if err != nil || game.CurrentManifestHash != secondHash {
 		t.Fatalf("current manifest after second version = %+v, %v", game, err)
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func feedbackFormMap(anonymous bool) map[string]any {
+	return map[string]any{
+		"id":        "post_match",
+		"version":   1,
+		"label":     "Post-match",
+		"anonymous": anonymous,
+		"questions": []any{
+			map[string]any{"key": "fun", "type": "int", "min": 1, "max": 5},
+			map[string]any{"key": "again", "type": "bool"},
+			map[string]any{"key": "mood", "type": "enum", "values": []any{"ok", "great"}},
+			map[string]any{"key": "fair", "type": "float", "min": 0, "max": 10},
+			map[string]any{"key": "comment", "type": "string", "max_len": 1000},
+		},
+	}
+}
+
+func feedbackManifestWith(t *testing.T, form map[string]any) []byte {
+	t.Helper()
+	return manifestMap(t, testGame, func(m map[string]any) {
+		caps, _ := m["capabilities"].([]any)
+		m["capabilities"] = append(caps, "feedback")
+		m["feedback"] = []any{form}
+	})
+}
+
+func newFeedbackClient(t *testing.T, env *testEnv, m []byte, caps map[string]int, instance string) *client {
+	t.Helper()
+	g := loadGolden(t)
+	addServer(t, env.st, testGame, "prod", "k1", g.Secret, 1)
+	c := dial(t, env.ts, testGame, "prod", "k1", secretBytes(t, g.Secret))
+	c.auth("")
+	c.helloAndDeclare(m, caps, instance)
+	return c
+}
+
+func queryInt(t *testing.T, env *testEnv, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := env.st.ReadDB().QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	return n
+}
+
+func TestFeedbackBatchSubmittedStoredAndPublishes(t *testing.T) {
+	now := int64(1766966400000) + 120000
+	at := now - 1000
+	env := newTestEnv(t, now)
+	c := newFeedbackClient(t, env, feedbackManifestWith(t, feedbackFormMap(false)), nil, "i_fb_store")
+
+	fbEvents := make(chan hub.Event, 8)
+	env.hub.Subscribe(func(ev hub.Event) {
+		if ev.Type == "feedback" {
+			fbEvents <- ev
+		}
+	})
+
+	subID := strings.Repeat("a", 32)
+	promptID := strings.Repeat("b", 32)
+	ev := agentws.EventEntry{
+		Name: "feedback.submitted", AtMS: at,
+		RoomID: "r1", MatchID: "m1", Round: intPtr(2), PlayerRef: "p1",
+		Props: map[string]any{
+			"form": "post_match", "version": float64(1),
+			"submission_id": subID, "activity": "gather", "prompt_id": promptID,
+			"answers": map[string]any{
+				"fun": float64(4), "again": true, "mood": "great",
+				"fair": float64(3.5), "comment": " nice comment ",
+			},
+		},
+	}
+	batch := agentws.BatchBody{BatchID: "b_fb_store_1", Seq: 1, Events: []agentws.EventEntry{ev}}
+	if err := c.send("batch", batch); err != nil {
+		t.Fatal(err)
+	}
+	var ack agentws.BatchAckBody
+	c.expectType("batch_ack", &ack)
+	if !ack.Accepted || len(ack.Rejects) != 0 || ack.Counts["events"] != 1 {
+		t.Fatalf("ack = %+v", ack)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM events WHERE game_id = ?`, testGame); got != 0 {
+		t.Fatalf("events rows = %d, want 0", got)
+	}
+
+	db := env.st.ReadDB()
+	var serverID, recordID, formID, source, runID, installID, playerRef, roomID, matchID, activity, release, platform, promptIDGot string
+	var formVersion, hasComment int
+	var round sql.NullInt64
+	var occurredAt, receivedAt int64
+	err := db.QueryRow(`
+		SELECT server_id, record_id, form_id, form_version, source,
+		       run_id, install_id, player_ref, room_id, match_id, round,
+		       activity, release, platform, prompt_id, has_comment,
+		       occurred_at, received_at
+		FROM feedback_responses WHERE game_id = ?`, testGame).
+		Scan(&serverID, &recordID, &formID, &formVersion, &source,
+			&runID, &installID, &playerRef, &roomID, &matchID, &round,
+			&activity, &release, &platform, &promptIDGot, &hasComment,
+			&occurredAt, &receivedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serverID != "prod" || recordID != "srv:"+subID || formID != "post_match" || formVersion != 1 ||
+		source != "server" || runID != "i_fb_store" || installID != "" || playerRef != "p1" ||
+		roomID != "r1" || matchID != "m1" || !round.Valid || round.Int64 != 2 ||
+		activity != "gather" || release != "0.1.0" || platform != "" || promptIDGot != promptID ||
+		hasComment != 1 || occurredAt != at || receivedAt != now {
+		t.Fatalf("stored response = server=%q record=%q form=%q v=%d source=%q run=%q install=%q player=%q room=%q match=%q round=%+v activity=%q release=%q platform=%q prompt=%q comment=%d at=%d received=%d",
+			serverID, recordID, formID, formVersion, source, runID, installID, playerRef,
+			roomID, matchID, round, activity, release, platform, promptIDGot, hasComment, occurredAt, receivedAt)
+	}
+	answerNum := func(key string) float64 {
+		t.Helper()
+		var num sql.NullFloat64
+		if err := db.QueryRow(`
+			SELECT a.num FROM feedback_answers a
+			JOIN feedback_responses r ON r.id = a.response_id
+			WHERE r.game_id = ? AND a.question_key = ?`, testGame, key).Scan(&num); err != nil {
+			t.Fatalf("answer num %s: %v", key, err)
+		}
+		if !num.Valid {
+			t.Fatalf("answer %s has no num", key)
+		}
+		return num.Float64
+	}
+	answerText := func(key string) string {
+		t.Helper()
+		var text sql.NullString
+		if err := db.QueryRow(`
+			SELECT a.text FROM feedback_answers a
+			JOIN feedback_responses r ON r.id = a.response_id
+			WHERE r.game_id = ? AND a.question_key = ?`, testGame, key).Scan(&text); err != nil {
+			t.Fatalf("answer text %s: %v", key, err)
+		}
+		if !text.Valid {
+			t.Fatalf("answer %s has no text", key)
+		}
+		return text.String
+	}
+	if got := answerNum("fun"); got != 4 {
+		t.Fatalf("fun = %v, want 4", got)
+	}
+	if got := answerNum("again"); got != 1 {
+		t.Fatalf("again = %v, want 1", got)
+	}
+	if got := answerNum("fair"); got != 3.5 {
+		t.Fatalf("fair = %v, want 3.5", got)
+	}
+	if got := answerText("mood"); got != "great" {
+		t.Fatalf("mood = %q, want great", got)
+	}
+	if got := answerText("comment"); got != "nice comment" {
+		t.Fatalf("comment = %q, want trimmed comment", got)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_answers`); got != 5 {
+		t.Fatalf("answers rows = %d, want 5", got)
+	}
+
+	select {
+	case hubEv := <-fbEvents:
+		if hubEv.GameID != testGame || hubEv.ServerID != "prod" || hubEv.Data != nil {
+			t.Fatalf("feedback hub event = %+v", hubEv)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no feedback hub event")
+	}
+
+	// Replaying the same batch returns the stored ack and adds nothing.
+	if err := c.send("batch", batch); err != nil {
+		t.Fatal(err)
+	}
+	var ack2 agentws.BatchAckBody
+	c.expectType("batch_ack", &ack2)
+	if !ack2.Accepted || ack2.Counts["events"] != 1 || len(ack2.Rejects) != 0 {
+		t.Fatalf("replay ack = %+v", ack2)
+	}
+
+	// The same submission_id in a new batch adds nothing.
+	batch2 := batch
+	batch2.BatchID = "b_fb_store_2"
+	if err := c.send("batch", batch2); err != nil {
+		t.Fatal(err)
+	}
+	var ack3 agentws.BatchAckBody
+	c.expectType("batch_ack", &ack3)
+	if !ack3.Accepted || len(ack3.Rejects) != 0 || ack3.Counts["events"] != 0 {
+		t.Fatalf("duplicate submission ack = %+v", ack3)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_responses`); got != 1 {
+		t.Fatalf("responses rows = %d, want 1", got)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_answers`); got != 5 {
+		t.Fatalf("answers rows after replay = %d, want 5", got)
+	}
+	select {
+	case hubEv := <-fbEvents:
+		t.Fatalf("unexpected feedback hub event on replay: %+v", hubEv)
+	default:
+	}
+}
+
+func TestFeedbackAnonymousScrubsResponsesAndPrompts(t *testing.T) {
+	now := int64(1766966400000) + 1234567
+	at := now - 5000
+	floored := int64(1766966400000)
+	env := newTestEnv(t, now)
+	if _, err := env.st.ReadDB().Exec(`
+		INSERT INTO rounds (game_id, server_id, match_id, round, activity, started_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		testGame, "prod", "m9", 3, "gather", now-10000); err != nil {
+		t.Fatalf("insert round: %v", err)
+	}
+	c := newFeedbackClient(t, env, feedbackManifestWith(t, feedbackFormMap(true)), nil, "i_fb_anon")
+
+	subID := strings.Repeat("c", 32)
+	shownSubID := strings.Repeat("d", 32)
+	promptID := strings.Repeat("e", 32)
+	shownPromptID := strings.Repeat("f", 32)
+	submitted := agentws.EventEntry{
+		Name: "feedback.submitted", AtMS: at,
+		RoomID: "r9", MatchID: "m9", Round: intPtr(3), PlayerRef: "p9",
+		Props: map[string]any{
+			"form": "post_match", "version": float64(1),
+			"submission_id": subID, "prompt_id": promptID,
+			"answers": map[string]any{"fun": float64(5), "comment": "secret text"},
+		},
+	}
+	shown := agentws.EventEntry{
+		Name: "feedback.shown", AtMS: at,
+		RoomID: "r9", MatchID: "m9", Round: intPtr(3), PlayerRef: "p9",
+		Props: map[string]any{
+			"form": "post_match", "version": float64(1),
+			"submission_id": shownSubID, "prompt_id": shownPromptID,
+		},
+	}
+	batch := agentws.BatchBody{BatchID: "b_anon_1", Seq: 1, Events: []agentws.EventEntry{submitted, shown}}
+	if err := c.send("batch", batch); err != nil {
+		t.Fatal(err)
+	}
+	var ack agentws.BatchAckBody
+	c.expectType("batch_ack", &ack)
+	if !ack.Accepted || len(ack.Rejects) != 0 || ack.Counts["events"] != 2 {
+		t.Fatalf("ack = %+v", ack)
+	}
+
+	db := env.st.ReadDB()
+	var serverID, recordID, formID, source, runID, installID, playerRef, roomID, matchID, activity, release, platform, promptIDGot string
+	var round sql.NullInt64
+	var occurredAt, receivedAt int64
+	err := db.QueryRow(`
+		SELECT server_id, record_id, form_id, source,
+		       run_id, install_id, player_ref, room_id, match_id, round,
+		       activity, release, platform, prompt_id, occurred_at, received_at
+		FROM feedback_responses WHERE game_id = ?`, testGame).
+		Scan(&serverID, &recordID, &formID, &source,
+			&runID, &installID, &playerRef, &roomID, &matchID, &round,
+			&activity, &release, &platform, &promptIDGot, &occurredAt, &receivedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serverID != "prod" || recordID != "srv:"+subID || formID != "post_match" || source != "server" ||
+		runID != "" || installID != "" || playerRef != "" || roomID != "" || matchID != "" || round.Valid ||
+		activity != "gather" || release != "0.1.0" || platform != "" || promptIDGot != promptID ||
+		occurredAt != floored || receivedAt != floored {
+		t.Fatalf("anonymous response = server=%q record=%q form=%q source=%q run=%q install=%q player=%q room=%q match=%q round=%+v activity=%q release=%q platform=%q prompt=%q at=%d received=%d",
+			serverID, recordID, formID, source, runID, installID, playerRef, roomID, matchID,
+			round, activity, release, platform, promptIDGot, occurredAt, receivedAt)
+	}
+	joined := strings.Join([]string{serverID, recordID, formID, source, runID, installID, playerRef, roomID, matchID, activity, release, platform, promptIDGot}, "\x00")
+	if strings.Contains(joined, batch.BatchID) {
+		t.Fatalf("anonymous response contains batch id %q: %q", batch.BatchID, joined)
+	}
+
+	var pServerID, pRecordID, pFormID, pSource, pRunID, pInstallID, pPlayerRef, pRoomID, pMatchID, pActivity, pRelease, pPlatform, pPromptID string
+	var pRound sql.NullInt64
+	var pOccurredAt, pReceivedAt int64
+	err = db.QueryRow(`
+		SELECT server_id, record_id, form_id, source,
+		       run_id, install_id, player_ref, room_id, match_id, round,
+		       activity, release, platform, prompt_id, occurred_at, received_at
+		FROM feedback_prompts WHERE game_id = ?`, testGame).
+		Scan(&pServerID, &pRecordID, &pFormID, &pSource,
+			&pRunID, &pInstallID, &pPlayerRef, &pRoomID, &pMatchID, &pRound,
+			&pActivity, &pRelease, &pPlatform, &pPromptID, &pOccurredAt, &pReceivedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pServerID != "prod" || pRecordID != "srv:"+shownSubID || pFormID != "post_match" || pSource != "server" ||
+		pRunID != "" || pInstallID != "" || pPlayerRef != "" || pRoomID != "" || pMatchID != "" || pRound.Valid ||
+		pActivity != "gather" || pRelease != "0.1.0" || pPlatform != "" || pPromptID != shownPromptID ||
+		pOccurredAt != floored || pReceivedAt != floored {
+		t.Fatalf("anonymous prompt = server=%q record=%q form=%q source=%q run=%q install=%q player=%q room=%q match=%q round=%+v activity=%q release=%q platform=%q prompt=%q at=%d received=%d",
+			pServerID, pRecordID, pFormID, pSource, pRunID, pInstallID, pPlayerRef, pRoomID, pMatchID,
+			pRound, pActivity, pRelease, pPlatform, pPromptID, pOccurredAt, pReceivedAt)
+	}
+	pJoined := strings.Join([]string{pServerID, pRecordID, pFormID, pSource, pRunID, pInstallID, pPlayerRef, pRoomID, pMatchID, pActivity, pRelease, pPlatform, pPromptID}, "\x00")
+	if strings.Contains(pJoined, batch.BatchID) {
+		t.Fatalf("anonymous prompt contains batch id %q: %q", batch.BatchID, pJoined)
+	}
+}
+
+func TestFeedbackCapabilityNotDeclaredOrNotNegotiated(t *testing.T) {
+	now := int64(1766966400000)
+	validEvent := func(at int64, subID string) agentws.EventEntry {
+		return agentws.EventEntry{
+			Name: "feedback.submitted", AtMS: at,
+			Props: map[string]any{
+				"form": "post_match", "version": float64(1),
+				"submission_id": subID,
+				"answers":       map[string]any{"fun": float64(4)},
+			},
+		}
+	}
+
+	t.Run("capability not declared", func(t *testing.T) {
+		env := newTestEnv(t, now)
+		c := newFeedbackClient(t, env, manifestMap(t, testGame, nil), nil, "i_fb_nodecl")
+		batch := agentws.BatchBody{
+			BatchID: "b_nodecl_1", Seq: 1,
+			Events: []agentws.EventEntry{validEvent(now-1000, strings.Repeat("1", 32))},
+		}
+		if err := c.send("batch", batch); err != nil {
+			t.Fatal(err)
+		}
+		var ack agentws.BatchAckBody
+		c.expectType("batch_ack", &ack)
+		if !ack.Accepted || len(ack.Rejects) != 1 || ack.Rejects[0].Code != "undeclared_capability" {
+			t.Fatalf("ack = %+v", ack)
+		}
+		if got := queryInt(t, env, `SELECT count(*) FROM feedback_responses`); got != 0 {
+			t.Fatalf("responses rows = %d, want 0", got)
+		}
+	})
+
+	t.Run("capability not negotiated", func(t *testing.T) {
+		env := newTestEnv(t, now)
+		caps := fullCaps()
+		delete(caps, "feedback")
+		c := newFeedbackClient(t, env, feedbackManifestWith(t, feedbackFormMap(false)), caps, "i_fb_noneg")
+		batch := agentws.BatchBody{
+			BatchID: "b_noneg_1", Seq: 1,
+			Events: []agentws.EventEntry{validEvent(now-1000, strings.Repeat("2", 32))},
+		}
+		if err := c.send("batch", batch); err != nil {
+			t.Fatal(err)
+		}
+		var ack agentws.BatchAckBody
+		c.expectType("batch_ack", &ack)
+		if !ack.Accepted || len(ack.Rejects) != 0 || ack.Counts["events"] != 0 {
+			t.Fatalf("ack = %+v", ack)
+		}
+		if got := queryInt(t, env, `SELECT count(*) FROM feedback_responses`); got != 0 {
+			t.Fatalf("responses rows = %d, want 0", got)
+		}
+	})
+}
+
+func TestFeedbackIdAndValidationRejects(t *testing.T) {
+	now := int64(1766966400000)
+	env := newTestEnv(t, now)
+	c := newFeedbackClient(t, env, feedbackManifestWith(t, feedbackFormMap(false)), nil, "i_fb_reject")
+
+	baseProps := func() map[string]any {
+		return map[string]any{
+			"form": "post_match", "version": float64(1),
+			"submission_id": strings.Repeat("3", 32),
+			"answers":       map[string]any{"fun": float64(4)},
+		}
+	}
+	validPrompt := strings.Repeat("4", 32)
+	cases := []struct {
+		name   string
+		event  string
+		mutate func(map[string]any)
+		code   string
+	}{
+		{
+			name: "missing submission_id", event: "feedback.submitted",
+			mutate: func(p map[string]any) { delete(p, "submission_id") },
+			code:   "bad_submission_id",
+		},
+		{
+			name: "short submission_id", event: "feedback.submitted",
+			mutate: func(p map[string]any) { p["submission_id"] = "abc" },
+			code:   "bad_submission_id",
+		},
+		{
+			name: "uppercase submission_id", event: "feedback.submitted",
+			mutate: func(p map[string]any) { p["submission_id"] = strings.Repeat("A", 32) },
+			code:   "bad_submission_id",
+		},
+		{
+			name: "bad prompt_id", event: "feedback.submitted",
+			mutate: func(p map[string]any) { p["prompt_id"] = "nope" },
+			code:   "bad_prompt_id",
+		},
+		{
+			name: "shown missing prompt_id", event: "feedback.shown",
+			mutate: func(p map[string]any) { delete(p, "answers") },
+			code:   "bad_prompt_id",
+		},
+		{
+			name: "shown bad prompt_id", event: "feedback.shown",
+			mutate: func(p map[string]any) { delete(p, "answers"); p["prompt_id"] = "xyz" },
+			code:   "bad_prompt_id",
+		},
+		{
+			name: "shown answers", event: "feedback.shown",
+			mutate: func(p map[string]any) { p["prompt_id"] = validPrompt },
+			code:   "undeclared_prop",
+		},
+		{
+			name: "unknown prop", event: "feedback.submitted",
+			mutate: func(p map[string]any) { p["extra"] = "x" },
+			code:   "undeclared_prop",
+		},
+		{
+			name: "undeclared form", event: "feedback.submitted",
+			mutate: func(p map[string]any) { p["form"] = "missing_form" },
+			code:   "undeclared_form",
+		},
+		{
+			name: "undeclared question", event: "feedback.submitted",
+			mutate: func(p map[string]any) {
+				p["answers"] = map[string]any{"nope": float64(1)}
+			},
+			code: "undeclared_question",
+		},
+		{
+			name: "bad type", event: "feedback.submitted",
+			mutate: func(p map[string]any) {
+				p["answers"] = map[string]any{"fun": "four"}
+			},
+			code: "bad_type",
+		},
+	}
+	for i, tc := range cases {
+		props := baseProps()
+		tc.mutate(props)
+		batch := agentws.BatchBody{
+			BatchID: "b_reject_" + itoa(i), Seq: int64(i + 1),
+			Events: []agentws.EventEntry{{
+				Name: tc.event, AtMS: now - 1000, Props: props,
+			}},
+		}
+		if err := c.send("batch", batch); err != nil {
+			t.Fatal(err)
+		}
+		var ack agentws.BatchAckBody
+		c.expectType("batch_ack", &ack)
+		if len(ack.Rejects) != 1 || ack.Rejects[0].Code != tc.code {
+			t.Fatalf("%s: ack rejects = %+v, want %s", tc.name, ack.Rejects, tc.code)
+		}
+		if ack.Counts["events"] != 0 {
+			t.Fatalf("%s: counts = %v, want events 0", tc.name, ack.Counts)
+		}
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_responses`); got != 0 {
+		t.Fatalf("responses rows = %d, want 0", got)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_prompts`); got != 0 {
+		t.Fatalf("prompts rows = %d, want 0", got)
+	}
+}
+
+func TestFeedbackDeletedSubmissionDoesNotReturn(t *testing.T) {
+	now := int64(1766966400000)
+	env := newTestEnv(t, now)
+	c := newFeedbackClient(t, env, feedbackManifestWith(t, feedbackFormMap(false)), nil, "i_fb_delete")
+	subID := strings.Repeat("5", 32)
+	ev := agentws.EventEntry{
+		Name: "feedback.submitted", AtMS: now - 1000,
+		Props: map[string]any{
+			"form": "post_match", "version": float64(1),
+			"submission_id": subID,
+			"answers":       map[string]any{"fun": float64(4), "comment": "hello"},
+		},
+	}
+	batch := agentws.BatchBody{BatchID: "b_del_1", Seq: 1, Events: []agentws.EventEntry{ev}}
+	if err := c.send("batch", batch); err != nil {
+		t.Fatal(err)
+	}
+	var ack agentws.BatchAckBody
+	c.expectType("batch_ack", &ack)
+	if ack.Counts["events"] != 1 {
+		t.Fatalf("ack = %+v", ack)
+	}
+	var id int64
+	if err := env.st.ReadDB().QueryRow(`SELECT id FROM feedback_responses WHERE game_id = ?`, testGame).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	err := env.st.DeleteFeedbackResponse(context.Background(), testGame, id, now, store.AuditEntry{
+		At: now, Actor: "mod", Role: "moderator", Action: "feedback.delete",
+		GameID: testGame, Target: "1", Params: "{}", Result: "ok",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_responses`); got != 0 {
+		t.Fatalf("responses after delete = %d, want 0", got)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_answers`); got != 0 {
+		t.Fatalf("answers after delete = %d, want 0", got)
+	}
+
+	// The same batch id returns its stored ack; a new batch with the same
+	// submission_id is stopped by the tombstone.
+	if err := c.send("batch", batch); err != nil {
+		t.Fatal(err)
+	}
+	var ack2 agentws.BatchAckBody
+	c.expectType("batch_ack", &ack2)
+	// A batch that was never acknowledged (no stored ack) can be sent again
+	// after the delete; the tombstone still keeps the response out.
+	if err := env.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM batches WHERE game_id = ? AND batch_id = ?`, testGame, batch.BatchID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.send("batch", batch); err != nil {
+		t.Fatal(err)
+	}
+	var ackUnacked agentws.BatchAckBody
+	c.expectType("batch_ack", &ackUnacked)
+	if !ackUnacked.Accepted || len(ackUnacked.Rejects) != 0 || ackUnacked.Counts["events"] != 0 {
+		t.Fatalf("unacked retry after delete ack = %+v", ackUnacked)
+	}
+	batch2 := batch
+	batch2.BatchID = "b_del_2"
+	if err := c.send("batch", batch2); err != nil {
+		t.Fatal(err)
+	}
+	var ack3 agentws.BatchAckBody
+	c.expectType("batch_ack", &ack3)
+	if !ack3.Accepted || len(ack3.Rejects) != 0 || ack3.Counts["events"] != 0 {
+		t.Fatalf("retry after delete ack = %+v", ack3)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_responses`); got != 0 {
+		t.Fatalf("responses after retry = %d, want 0", got)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_answers`); got != 0 {
+		t.Fatalf("answers after retry = %d, want 0", got)
+	}
+}
+
+func TestFeedbackStoreFailureSendsNoAck(t *testing.T) {
+	now := int64(1766966400000)
+	ev := func(withActivity bool) agentws.EventEntry {
+		props := map[string]any{
+			"form": "post_match", "version": float64(1),
+			"submission_id": strings.Repeat("6", 32),
+			"answers":       map[string]any{"fun": float64(4)},
+		}
+		e := agentws.EventEntry{
+			Name: "feedback.submitted", AtMS: now - 1000,
+			MatchID: "m_fail", Round: intPtr(1), Props: props,
+		}
+		if withActivity {
+			props["activity"] = "gather"
+		}
+		return e
+	}
+
+	t.Run("insert failure", func(t *testing.T) {
+		env := newTestEnv(t, now)
+		c := newFeedbackClient(t, env, feedbackManifestWith(t, feedbackFormMap(false)), nil, "i_fb_fail_ins")
+		if _, err := env.st.ReadDB().Exec(`DROP TABLE feedback_answers`); err != nil {
+			t.Fatal(err)
+		}
+		batchID := "b_fail_insert"
+		batch := agentws.BatchBody{BatchID: batchID, Seq: 1, Events: []agentws.EventEntry{ev(true)}}
+		if err := c.send("batch", batch); err != nil {
+			t.Fatal(err)
+		}
+		envMsg := c.mustRead()
+		if envMsg.Type != "error" {
+			t.Fatalf("message type = %q, want error (body=%s)", envMsg.Type, envMsg.Body)
+		}
+		var eb agentws.ErrorBody
+		if err := json.Unmarshal(envMsg.Body, &eb); err != nil {
+			t.Fatal(err)
+		}
+		if eb.Code != "store_error" {
+			t.Fatalf("error = %+v, want store_error", eb)
+		}
+		if got := queryInt(t, env, `SELECT count(*) FROM batches WHERE game_id = ? AND batch_id = ?`, testGame, batchID); got != 0 {
+			t.Fatalf("batches rows = %d, want 0 (no ack stored)", got)
+		}
+	})
+
+	t.Run("activity lookup failure", func(t *testing.T) {
+		env := newTestEnv(t, now)
+		c := newFeedbackClient(t, env, feedbackManifestWith(t, feedbackFormMap(false)), nil, "i_fb_fail_lookup")
+		if _, err := env.st.ReadDB().Exec(`DROP TABLE rounds`); err != nil {
+			t.Fatal(err)
+		}
+		batchID := "b_fail_lookup"
+		batch := agentws.BatchBody{BatchID: batchID, Seq: 1, Events: []agentws.EventEntry{ev(false)}}
+		if err := c.send("batch", batch); err != nil {
+			t.Fatal(err)
+		}
+		envMsg := c.mustRead()
+		if envMsg.Type != "error" {
+			t.Fatalf("message type = %q, want error (body=%s)", envMsg.Type, envMsg.Body)
+		}
+		var eb agentws.ErrorBody
+		if err := json.Unmarshal(envMsg.Body, &eb); err != nil {
+			t.Fatal(err)
+		}
+		if eb.Code != "store_error" {
+			t.Fatalf("error = %+v, want store_error", eb)
+		}
+		if got := queryInt(t, env, `SELECT count(*) FROM batches WHERE game_id = ? AND batch_id = ?`, testGame, batchID); got != 0 {
+			t.Fatalf("batches rows = %d, want 0 (no ack stored)", got)
+		}
+	})
+}
+
+func TestFeedbackMixedBatchCountsSum(t *testing.T) {
+	now := int64(1766966400000)
+	env := newTestEnv(t, now)
+	c := newFeedbackClient(t, env, feedbackManifestWith(t, feedbackFormMap(false)), nil, "i_fb_mixed")
+	events := []agentws.EventEntry{
+		{Name: "player.joined", AtMS: now - 1000, PlayerRef: "p1"},
+		{
+			Name: "feedback.submitted", AtMS: now - 1000,
+			Props: map[string]any{
+				"form": "post_match", "version": float64(1),
+				"submission_id": strings.Repeat("7", 32),
+				"answers":       map[string]any{"fun": float64(4)},
+			},
+		},
+		{
+			Name: "feedback.shown", AtMS: now - 1000,
+			Props: map[string]any{
+				"form": "post_match", "version": float64(1),
+				"submission_id": strings.Repeat("8", 32),
+				"prompt_id":     strings.Repeat("9", 32),
+			},
+		},
+	}
+	batch := agentws.BatchBody{BatchID: "b_mixed_1", Seq: 1, Events: events}
+	if err := c.send("batch", batch); err != nil {
+		t.Fatal(err)
+	}
+	var ack agentws.BatchAckBody
+	c.expectType("batch_ack", &ack)
+	if !ack.Accepted || len(ack.Rejects) != 0 || ack.Counts["events"] != 3 {
+		t.Fatalf("ack = %+v, want events 3", ack)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM events WHERE game_id = ?`, testGame); got != 1 {
+		t.Fatalf("events rows = %d, want 1", got)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_responses`); got != 1 {
+		t.Fatalf("responses rows = %d, want 1", got)
+	}
+	if got := queryInt(t, env, `SELECT count(*) FROM feedback_prompts`); got != 1 {
+		t.Fatalf("prompts rows = %d, want 1", got)
 	}
 }
 

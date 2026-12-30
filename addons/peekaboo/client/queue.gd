@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Schema = preload("res://addons/peekaboo/core/schema.gd")
+
 # Client telemetry queue.
 # Bounded: <=200 records and <=256 KiB, TTL 7 days. Over capacity drops the
 # oldest record by class priority: performance, then screen/funnel/custom,
@@ -65,12 +67,14 @@ static func type_rank(record: Dictionary) -> int:
 	var t := str(record.get("type", ""))
 	if t == "frame_rate" or t == "load_time":
 		return 0
-	if t == "screen_view" or t == "funnel_step" or t.begins_with("game."):
+	if t == "screen_view" or t == "funnel_step" or t == "feedback.shown" or t.begins_with("game."):
 		return 1
 	if t == "connection_failed" or t == "disconnect":
 		return 2
 	if t == "error" or t == "unclean_exit":
 		return 4
+	if t == "feedback.submitted":
+		return 5
 	return 3
 
 func push(record: Dictionary, cls: String) -> void:
@@ -209,7 +213,7 @@ func load(path: String) -> bool:
 		loaded.append({
 			"cls": str(item.get("cls", "diagnostics")),
 			"at_ms": int(item.get("at_ms", _now_ms())),
-			"record": item["record"],
+			"record": Schema.normalize_numbers(item["record"]),
 		})
 	entries = loaded
 	prune_expired(_now_ms())
@@ -243,6 +247,18 @@ static func _sanitize_value(value, key: String):
 			return value
 
 static func sanitize_record(record: Dictionary) -> Dictionary:
+	if str(record.get("type", "")) == "feedback.submitted":
+		var data = record.get("data", null)
+		if typeof(data) == TYPE_DICTIONARY and typeof(data.get("answers", null)) == TYPE_DICTIONARY:
+			var answers: Dictionary = data["answers"]
+			var trimmed: Dictionary = record.duplicate(true)
+			trimmed["data"].erase("answers")
+			var cleaned = _sanitize_value(trimmed, "")
+			if typeof(cleaned) == TYPE_DICTIONARY:
+				var cleaned_data = cleaned.get("data", null)
+				if typeof(cleaned_data) == TYPE_DICTIONARY:
+					cleaned_data["answers"] = answers.duplicate(true)
+				return cleaned
 	var out := {"record": _sanitize_value(record, "")}
 	return out["record"]
 

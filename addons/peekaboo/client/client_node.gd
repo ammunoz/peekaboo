@@ -7,6 +7,7 @@ extends Node
 signal state_changed(state: String)
 
 const Wire = preload("res://addons/peekaboo/core/wire.gd")
+const Schema = preload("res://addons/peekaboo/core/schema.gd")
 const LogSink = preload("res://addons/peekaboo/core/log_sink.gd")
 const Consent = preload("res://addons/peekaboo/client/consent.gd")
 const Queue = preload("res://addons/peekaboo/client/queue.gd")
@@ -337,6 +338,8 @@ func save_queue_state() -> void:
 func _class_available(typ: String, cls: String) -> bool:
 	if not configured or consent == null:
 		return false
+	if cls == "feedback":
+		return true
 	if cls == "diagnostics":
 		return DIAGNOSTIC_TYPES.has(typ) and consent.effective("diagnostics")
 	if cls == "analytics":
@@ -349,6 +352,8 @@ func _validate_analytics(typ: String) -> bool:
 	if typ == "screen_view":
 		return true
 	if typ == "funnel_step":
+		return true
+	if typ == "feedback.shown":
 		return true
 	return typ.begins_with("game.") and _find_event_decl(typ) != null
 
@@ -426,19 +431,48 @@ func _scrub_value(value, key: String = ""):
 		_:
 			return value
 
-func _queue_record(typ: String, data: Dictionary, cls: String) -> bool:
+func _queue_record(typ: String, data: Dictionary, cls: String, anonymous := false, max_lens := {}) -> bool:
 	if not configured or queue == null:
 		return false
 	if not _class_available(typ, cls):
 		return false
-	var scrubbed = _scrub_value(data)
+	var scrubbed
+	if typ == "feedback.submitted" and typeof(data.get("answers", null)) == TYPE_DICTIONARY:
+		var raw_answers: Dictionary = data["answers"]
+		var rest: Dictionary = data.duplicate(true)
+		rest.erase("answers")
+		var scrubbed_rest = _scrub_value(rest)
+		scrubbed = scrubbed_rest if typeof(scrubbed_rest) == TYPE_DICTIONARY else {}
+		var answers_out: Dictionary = {}
+		for k in raw_answers.keys():
+			var key := str(k)
+			var val = raw_answers[k]
+			if typeof(val) == TYPE_STRING:
+				var text := _scrub_text(String(val))
+				if max_lens.has(key):
+					var limit := int(max_lens[key])
+					if text.length() > limit:
+						text = text.substr(0, limit)
+				answers_out[key] = text
+			else:
+				answers_out[key] = val
+		scrubbed["answers"] = answers_out
+	else:
+		scrubbed = _scrub_value(data)
+	var ctx := _record_context()
+	if anonymous:
+		ctx["install_id"] = Wire.random_hex(16)
+		ctx["app_run_id"] = Wire.random_hex(16)
+		ctx["room_id"] = null
+		ctx["match_id"] = null
+		ctx["round"] = null
 	var record := {
 		"record_id": Wire.random_hex(16),
 		"type": typ,
 		"time": _now_ms(),
 		"game_id": game_id,
 		"server_id": server_id,
-		"context": _record_context(),
+		"context": ctx,
 		"data": scrubbed,
 	}
 	var fitted: Dictionary = Queue.fit_record(record)
@@ -499,6 +533,90 @@ func client_event(name: String, props: Dictionary = {}) -> bool:
 		if not _validate_prop(declared[str(k)], props[k]):
 			return false
 	return _queue_record(name, props, "analytics")
+
+func _is_hex32(value) -> bool:
+	if typeof(value) != TYPE_STRING:
+		return false
+	var s: String = value
+	if s.length() != 32:
+		return false
+	for i in range(32):
+		var c := s.unicode_at(i)
+		if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)):
+			return false
+	return true
+
+func _activity_ok(activity) -> bool:
+	if typeof(activity) != TYPE_STRING or String(activity).is_empty():
+		return false
+	var acts = manifest.get("activities", [])
+	if typeof(acts) != TYPE_ARRAY or acts.is_empty():
+		return false
+	for a in acts:
+		if typeof(a) == TYPE_DICTIONARY and str(a.get("id", "")) == String(activity):
+			return true
+	return false
+
+func feedback(form_id: String, answers: Dictionary, context: Dictionary = {}) -> bool:
+	if not configured or manifest.is_empty():
+		return false
+	if typeof(context) != TYPE_DICTIONARY:
+		return false
+	var form := Schema.find_feedback_form(manifest, form_id)
+	if form.is_empty():
+		return false
+	var checked := Schema.validate_feedback_answers(form, answers)
+	if not bool(checked.get("ok", false)):
+		return false
+	var data: Dictionary = {
+		"form": form_id,
+		"version": int(form.get("version", 0)),
+		"answers": checked["answers"],
+	}
+	var activity = context.get("activity", null)
+	if activity != null:
+		if not _activity_ok(activity):
+			return false
+		data["activity"] = String(activity)
+	var prompt_id = context.get("prompt_id", null)
+	if prompt_id != null:
+		if not _is_hex32(prompt_id):
+			return false
+		data["prompt_id"] = String(prompt_id)
+	var max_lens: Dictionary = {}
+	for q in form.get("questions", []):
+		if typeof(q) == TYPE_DICTIONARY and str(q.get("type", "")) == "string":
+			max_lens[str(q.get("key", ""))] = int(q.get("max_len", 0))
+	var anonymous := bool(form.get("anonymous", false))
+	return _queue_record("feedback.submitted", data, "feedback", anonymous, max_lens)
+
+func feedback_shown(form_id: String, context: Dictionary = {}) -> String:
+	if not configured or manifest.is_empty():
+		return ""
+	if typeof(context) != TYPE_DICTIONARY:
+		return ""
+	var form := Schema.find_feedback_form(manifest, form_id)
+	if form.is_empty():
+		return ""
+	var prompt_id = context.get("prompt_id", null)
+	if prompt_id == null:
+		prompt_id = Wire.random_hex(16)
+	elif not _is_hex32(prompt_id):
+		return ""
+	var data: Dictionary = {
+		"form": form_id,
+		"version": int(form.get("version", 0)),
+		"prompt_id": String(prompt_id),
+	}
+	var activity = context.get("activity", null)
+	if activity != null:
+		if not _activity_ok(activity):
+			return ""
+		data["activity"] = String(activity)
+	var anonymous := bool(form.get("anonymous", false))
+	if not _queue_record("feedback.shown", data, "analytics", anonymous):
+		return ""
+	return String(prompt_id)
 
 func connection_failed(stage: String, reason: String, elapsed_ms: int) -> bool:
 	return _queue_record("connection_failed", {
@@ -607,12 +725,12 @@ func shutdown_gracefully() -> void:
 	state_changed.emit(state)
 
 func status() -> Dictionary:
-	var queued := {"diagnostics": 0, "analytics": 0, "total": 0}
+	var queued := {"diagnostics": 0, "analytics": 0, "feedback": 0, "total": 0}
 	var dropped := {}
 	var total_dropped := 0
 	if queue != null:
 		var cc: Dictionary = queue.class_counts()
-		queued = {"diagnostics": int(cc.get("diagnostics", 0)), "analytics": int(cc.get("analytics", 0)), "total": queue.count()}
+		queued = {"diagnostics": int(cc.get("diagnostics", 0)), "analytics": int(cc.get("analytics", 0)), "feedback": int(cc.get("feedback", 0)), "total": queue.count()}
 		dropped = queue.dropped.duplicate(true)
 		total_dropped = queue.total_dropped
 	var eff := {"diagnostics": false, "analytics": false}
@@ -819,7 +937,7 @@ func _start_telemetry(entries: Array, split: bool) -> void:
 	_inflight_delete_id = ""
 	transport.deliver(endpoint + "/telemetry", body, Callable(self, "_on_response").bind("telemetry"))
 
-func _on_response(code: int, retry_after: int, _text: String, kind: String) -> void:
+func _on_response(code: int, retry_after: int, text: String, kind: String) -> void:
 	_sending = false
 	var now := _now_ms()
 	if kind == "delete":
@@ -832,6 +950,12 @@ func _on_response(code: int, retry_after: int, _text: String, kind: String) -> v
 	if entries.is_empty():
 		return
 	if code == 202 or code == 200:
+		if code == 200 and queue != null and not text.is_empty():
+			var parser := JSON.new()
+			if parser.parse(text) == OK and typeof(parser.data) == TYPE_DICTIONARY:
+				var rejected = parser.data.get("rejected", null)
+				if typeof(rejected) == TYPE_ARRAY and not rejected.is_empty():
+					queue.record_drop("rejected", rejected.size())
 		_backoff_attempt = 0
 		_next_send_ms = 0
 		_last_error = ""

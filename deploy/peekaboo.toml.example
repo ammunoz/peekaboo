@@ -27,6 +27,8 @@ path = "/var/lib/peekaboo/peekaboo.db"
 [retention]
 # Raw events, samples and rounds are kept this many days; aggregates stay forever.
 raw_days = 90
+# Player feedback responses and prompts are kept this many days.
+feedback_days = 365
 
 [backup]
 dir = "/var/backups/peekaboo"

@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ammunoz/peekaboo/internal/feedback"
 	"github.com/ammunoz/peekaboo/internal/manifest"
+	"github.com/ammunoz/peekaboo/internal/store"
 )
 
 // Client ingest limits.
@@ -55,117 +57,132 @@ type validatedRecord struct {
 	Type     string
 	Time     int64
 	ServerID string
-	Class    string // diagnostics | analytics
+	Class    string // diagnostics | analytics | feedback
 	Ctx      recordContext
 	Data     json.RawMessage
 	DataObj  map[string]json.RawMessage
 	Version  int // for declared game.* events
+	Feedback *feedbackData // nil for other types
 }
 
+// feedbackData is the validated payload of a feedback record.
+type feedbackData struct {
+	Form       *manifest.FeedbackForm
+	Answers    []store.FeedbackAnswer
+	HasComment bool
+	Activity   string
+	PromptID   string
+}
+
+// formLookup resolves a registered feedback form. A nil form with a nil error
+// means the form version is not registered.
+type formLookup func(id string, version int) (*manifest.FeedbackForm, error)
+
 // validateRecord validates one raw record against the batch game and the
-// game's current manifest. It returns a rejection code ("" when valid).
-func validateRecord(raw json.RawMessage, batchGameID string, m *manifest.Manifest, nowMS int64) (*validatedRecord, string) {
+// game's current manifest. It returns a rejection code ("" when valid), or an
+// error when a lookup fails and the client should retry.
+func validateRecord(raw json.RawMessage, batchGameID string, m *manifest.Manifest, nowMS int64, forms formLookup) (*validatedRecord, string, error) {
 	// Per-record size limit (16 KiB serialised).
 	if len(raw) > MaxRecordBytes {
-		return nil, "too_large"
+		return nil, "too_large", nil
 	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, raw); err != nil {
-		return nil, "invalid"
+		return nil, "invalid", nil
 	}
 	if compact.Len() > MaxRecordBytes {
-		return nil, "too_large"
+		return nil, "too_large", nil
 	}
 	obj, ok := decodeRawObject(compact.Bytes())
 	if !ok {
-		return nil, "bad_type"
+		return nil, "bad_type", nil
 	}
 	if code := validateExact(obj, []string{"record_id", "type", "time", "game_id", "server_id", "context", "data"}, nil); code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	recID, code := reqString(obj, "record_id", MaxStringBytes)
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	if !hex32Re.MatchString(recID) {
-		return nil, "bad_record_id"
+		return nil, "bad_record_id", nil
 	}
 	typ, code := reqString(obj, "type", MaxStringBytes)
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	if typ == "" {
-		return nil, "bad_type"
+		return nil, "bad_type", nil
 	}
 	ts, code := reqInt(obj, "time")
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	if ts <= 0 || ts > nowMS+MaxFutureMS || ts < nowMS-MaxOldMS {
-		return nil, "bad_time"
+		return nil, "bad_time", nil
 	}
 	gid, code := reqString(obj, "game_id", MaxStringBytes)
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	if gid != batchGameID {
-		return nil, "game_mismatch"
+		return nil, "game_mismatch", nil
 	}
 	serverID, code := reqString(obj, "server_id", MaxStringBytes)
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	if !opaqueRe.MatchString(serverID) {
-		return nil, "bad_server_id"
+		return nil, "bad_server_id", nil
 	}
 
 	ctxObj, ok := decodeRawObject(obj["context"])
 	if !ok {
-		return nil, "bad_type"
+		return nil, "bad_type", nil
 	}
 	if code := validateExact(ctxObj,
 		[]string{"game_version", "platform", "app_run_id", "install_id", "room_id", "match_id", "round"}, nil); code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	var ctx recordContext
 	ctx.GameVersion, code = reqString(ctxObj, "game_version", MaxStringBytes)
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	ctx.Platform, code = reqString(ctxObj, "platform", MaxStringBytes)
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	ctx.AppRunID, code = reqString(ctxObj, "app_run_id", MaxStringBytes)
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	if !hex32Re.MatchString(ctx.AppRunID) {
-		return nil, "bad_app_run_id"
+		return nil, "bad_app_run_id", nil
 	}
 	ctx.InstallID, code = reqString(ctxObj, "install_id", MaxStringBytes)
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	if !hex32Re.MatchString(ctx.InstallID) {
-		return nil, "bad_install_id"
+		return nil, "bad_install_id", nil
 	}
 	ctx.RoomID, code = optNullableID(ctxObj, "room_id")
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	ctx.MatchID, code = optNullableID(ctxObj, "match_id")
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 	ctx.Round, code = optNullableRound(ctxObj, "round")
 	if code != "" {
-		return nil, code
+		return nil, code, nil
 	}
 
 	dataObj, ok := decodeRawObject(obj["data"])
 	if !ok {
-		return nil, "bad_type"
+		return nil, "bad_type", nil
 	}
 
 	v := &validatedRecord{
@@ -182,24 +199,109 @@ func validateRecord(raw json.RawMessage, batchGameID string, m *manifest.Manifes
 	case diagnosticTypes[typ]:
 		v.Class = "diagnostics"
 		if code := validateDiagnosticData(typ, dataObj); code != "" {
-			return nil, code
+			return nil, code, nil
 		}
 	case typ == "screen_view" || typ == "funnel_step":
 		v.Class = "analytics"
 		if code := validateAnalyticsName(typ, dataObj, m); code != "" {
-			return nil, code
+			return nil, code, nil
 		}
+	case typ == "feedback.submitted":
+		v.Class = "feedback"
+		fb, code, err := validateFeedbackData(typ, dataObj, forms)
+		if err != nil {
+			return nil, "", err
+		}
+		if code != "" {
+			return nil, code, nil
+		}
+		v.Feedback = fb
+	case typ == "feedback.shown":
+		v.Class = "analytics"
+		if !analyticsAvailable(m) {
+			return nil, "analytics_unavailable", nil
+		}
+		fb, code, err := validateFeedbackData(typ, dataObj, forms)
+		if err != nil {
+			return nil, "", err
+		}
+		if code != "" {
+			return nil, code, nil
+		}
+		v.Feedback = fb
 	case strings.HasPrefix(typ, "game."):
 		v.Class = "analytics"
 		ver, code := validateCustomEvent(typ, dataObj, m)
 		if code != "" {
-			return nil, code
+			return nil, code, nil
 		}
 		v.Version = ver
 	default:
-		return nil, "unknown_type"
+		return nil, "unknown_type", nil
 	}
-	return v, ""
+	return v, "", nil
+}
+
+func validateFeedbackData(typ string, obj map[string]json.RawMessage, forms formLookup) (*feedbackData, string, error) {
+	var code string
+	if typ == "feedback.submitted" {
+		code = validateExact(obj, []string{"form", "version", "answers"}, []string{"activity", "prompt_id"})
+	} else {
+		code = validateExact(obj, []string{"form", "version", "prompt_id"}, []string{"activity"})
+	}
+	if code != "" {
+		return nil, code, nil
+	}
+	formID, code := reqString(obj, "form", MaxStringBytes)
+	if code != "" {
+		return nil, code, nil
+	}
+	version, code := reqInt(obj, "version")
+	if code != "" {
+		return nil, code, nil
+	}
+	if version < 1 || version > math.MaxInt32 {
+		return nil, "undeclared_form", nil
+	}
+	activity, _, code := optString(obj, "activity", MaxStringBytes)
+	if code != "" {
+		return nil, code, nil
+	}
+	var promptID string
+	if _, ok := obj["prompt_id"]; ok {
+		s, code := reqString(obj, "prompt_id", MaxStringBytes)
+		if code != "" {
+			return nil, code, nil
+		}
+		if !hex32Re.MatchString(s) {
+			return nil, "bad_prompt_id", nil
+		}
+		promptID = s
+	}
+	if forms == nil {
+		return nil, "undeclared_form", nil
+	}
+	form, err := forms(formID, int(version))
+	if err != nil {
+		return nil, "", err
+	}
+	if form == nil {
+		return nil, "undeclared_form", nil
+	}
+	fb := &feedbackData{Form: form, Activity: activity, PromptID: promptID}
+	if typ == "feedback.submitted" {
+		answers, ok := decodeRawObject(obj["answers"])
+		if !ok {
+			return nil, "bad_type", nil
+		}
+		out, hasComment, code := feedback.Validate(form, answers)
+		if code != "" {
+			return nil, code, nil
+		}
+		fb.Answers = out
+		fb.HasComment = hasComment
+	}
+	return fb, "", nil
 }
 
 func compactData(raw json.RawMessage) []byte {

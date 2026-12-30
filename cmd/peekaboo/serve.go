@@ -184,10 +184,11 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 	aggCtx, aggCancel := context.WithCancel(ctx)
 	defer aggCancel()
 	aggWorker := &aggregate.Worker{
-		Store:    st,
-		Interval: 60 * time.Second,
-		RawDays:  cfg.Retention.RawDays,
-		OnError:  func(err error) { logger.Error("aggregate tick", "err", err.Error()) },
+		Store:        st,
+		Interval:     60 * time.Second,
+		RawDays:      cfg.Retention.RawDays,
+		FeedbackDays: cfg.Retention.FeedbackDays,
+		OnError:      func(err error) { logger.Error("aggregate tick", "err", err.Error()) },
 	}
 	go aggWorker.Run(aggCtx)
 	alertCtx, alertCancel := context.WithCancel(ctx)
@@ -253,6 +254,9 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 		Store:      st,
 		WebOrigins: webOrigins,
 		Logger:     logger,
+		OnFeedback: func(gameID, serverID string) {
+			h.Publish(hub.Event{Type: "feedback", GameID: gameID, ServerID: serverID})
+		},
 	})
 	ingestHandler := ingestSrv.Handler()
 	servers := []*http.Server{

@@ -38,6 +38,10 @@ func test_inert_without_config() -> Array:
 	Facade.record_scores({"room_id": "r_1"}, {"activity": "gather", "rules_version": "gather-1", "results": [{"player_ref": "seat-1", "score": 3}]})
 	Facade.player_round({"room_id": "r_1", "match_id": mid, "round": 0}, "seat-1", {"activity": "gather", "status": "active", "possible_ms": 100, "active_ms": 100, "actions": 3})
 	Facade.complete_command("cmd_1", {"status": "ok"})
+	if Facade.feedback_shown("post_match") != "":
+		return [false, "feedback_shown without node returned an id"]
+	if Facade.feedback("post_match", {"fun": 4}):
+		return [false, "feedback without node returned true"]
 	var rc := Facade.register_command("set_next", func(_c): return {"status": "ok"})
 	if rc != OK:
 		return [false, "register_command on installed server returned %d" % rc]
@@ -110,6 +114,10 @@ func test_inert_client_and_helpers() -> Array:
 	Facade.set_server_id("client")
 	Facade.redact("secret")
 	Facade.event("game.powerup", {"kind": "speed"})
+	if Facade.feedback_shown("post_match") != "":
+		return [false, "unconfigured client feedback_shown returned an id"]
+	if Facade.feedback("post_match", {"fun": 4}):
+		return [false, "unconfigured client feedback returned true"]
 	Facade.flush()
 	Facade.forget_this_device()
 	if Time.get_ticks_msec() - t0 > 500:
@@ -119,6 +127,8 @@ func test_inert_client_and_helpers() -> Array:
 	Facade.gauge("x", 1.0)
 	Facade.flush()
 	Facade.set_diagnostics(true)
+	if Facade.feedback_shown("post_match") != "" or Facade.feedback("post_match", {"fun": 4}):
+		return [false, "feedback without install returned a value"]
 	if not Facade.start_match().begins_with("m_"):
 		return [false, "start_match without node did not return an id"]
 	if Facade.register_command("x", func(_c): return {}) != ERR_UNAVAILABLE:

@@ -2,6 +2,7 @@ extends RefCounted
 
 const Facade = preload("res://addons/peekaboo/live_ops.gd")
 const LogSink = preload("res://addons/peekaboo/core/log_sink.gd")
+const Queue = preload("res://addons/peekaboo/client/queue.gd")
 
 class FakeTransport:
 	var calls: Array = []
@@ -12,11 +13,13 @@ class FakeTransport:
 		calls.append({"url": url, "body": body})
 		var code := default_code
 		var retry := 0
+		var text := ""
 		if not responses.is_empty():
 			var r = responses.pop_front()
 			code = int(r.get("code", default_code))
 			retry = int(r.get("retry_after", 0))
-		callback.call(code, retry, "")
+			text = str(r.get("text", ""))
+		callback.call(code, retry, text)
 
 var _dir := ""
 
@@ -49,12 +52,15 @@ func _rm_rf(path: String) -> void:
 	d.list_dir_end()
 	DirAccess.remove_absolute(abs)
 
-func _install(consent: Dictionary, fake, clock_state = null) -> int:
+func _install(consent: Dictionary, fake, clock_state = null, feedback_forms: Array = []) -> int:
 	var src := ProjectSettings.globalize_path("res://").path_join("../../examples/minimal-game/peekaboo.json").simplify_path()
 	var f := FileAccess.open(src, FileAccess.READ)
 	var doc = JSON.parse_string(f.get_as_text())
 	f.close()
 	doc["client"]["consent"] = consent
+	if not feedback_forms.is_empty():
+		doc["capabilities"].append("feedback")
+		doc["feedback"] = feedback_forms
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_dir))
 	var mpath := _dir.path_join("peekaboo.json")
 	var out := FileAccess.open(mpath, FileAccess.WRITE)
@@ -83,6 +89,40 @@ func _find_type(node, typ: String) -> Dictionary:
 		if str(e["record"].get("type", "")) == typ:
 			return e["record"]
 	return {}
+
+func _all_type(node, typ: String) -> Array:
+	var out: Array = []
+	for e in node.queue.entries:
+		if str(e["record"].get("type", "")) == typ:
+			out.append(e["record"])
+	return out
+
+func _feedback_forms() -> Array:
+	var full := [
+		{"key": "fun", "type": "int", "min": 1, "max": 5},
+		{"key": "length", "type": "enum", "values": ["short", "right", "long"]},
+		{"key": "again", "type": "bool"},
+		{"key": "fair", "type": "float", "min": 0, "max": 10},
+		{"key": "comment", "type": "string", "max_len": 1000},
+	]
+	var short_qs := [{"key": "comment", "type": "string", "max_len": 10}]
+	var anon_qs := [
+		{"key": "fun", "type": "int", "min": 1, "max": 5},
+		{"key": "comment", "type": "string", "max_len": 1000},
+	]
+	return [
+		{"id": "post_match", "version": 1, "questions": short_qs},
+		{"id": "post_match", "version": 2, "questions": full},
+		{"id": "short", "version": 1, "questions": short_qs},
+		{"id": "anon", "version": 1, "anonymous": true, "questions": anon_qs},
+	]
+
+func _has_record_with_answer(node, key: String, value: String) -> bool:
+	for rec in _all_type(node, "feedback.submitted"):
+		var answers = rec.get("data", {}).get("answers", {})
+		if typeof(answers) == TYPE_DICTIONARY and str(answers.get(key, "")) == value:
+			return true
+	return false
 
 func test_screen_funnel_declaration_validation() -> Array:
 	var fake = FakeTransport.new()
@@ -203,4 +243,155 @@ func test_error_capture_from_log_sink() -> Array:
 			found = true
 	if not found:
 		return [false, "error record not sent"]
+	return [true, "ok"]
+
+
+func test_feedback_client_submission_consent_and_long_comment() -> Array:
+	var fake = FakeTransport.new()
+	_install({"analytics": "opt_in", "diagnostics": "opt_in"}, fake, null, _feedback_forms())
+	var node = Facade.node()
+	# Analytics is off; submissions still queue, shown is refused.
+	if not Facade.feedback("post_match", {"fun": 4, "comment": "great"}):
+		return [false, "feedback rejected with analytics off"]
+	if Facade.feedback_shown("post_match") != "":
+		return [false, "feedback_shown returned an id without analytics consent"]
+	if Facade.feedback("post_match", {"fun": 99}):
+		return [false, "out-of-range answer accepted"]
+	if Facade.feedback("post_match", {"bogus": 1}):
+		return [false, "undeclared question accepted"]
+	if Facade.feedback("nope", {"fun": 4}):
+		return [false, "undeclared form accepted"]
+	var sub := _find_type(node, "feedback.submitted")
+	if sub.is_empty():
+		return [false, "feedback.submitted not queued"]
+	if sub["data"]["form"] != "post_match" or int(sub["data"]["version"]) != 2:
+		return [false, "highest form version not chosen: " + str(sub["data"])]
+	if int(sub["data"]["answers"]["fun"]) != 4 or sub["data"]["answers"]["comment"] != "great":
+		return [false, "answers not stored: " + str(sub["data"]["answers"])]
+	if sub["data"].has("submission_id"):
+		return [false, "HTTP client record must not carry submission_id"]
+	if str(sub["context"]["install_id"]).length() != 32:
+		return [false, "real install_id missing"]
+	if int(Facade.status()["queued"].get("feedback", -1)) != 1:
+		return [false, "status queued feedback count wrong: " + str(Facade.status()["queued"])]
+	# With analytics on, feedback_shown queues and returns its prompt id.
+	Facade.set_analytics(true)
+	var pid := Facade.feedback_shown("post_match", {"activity": "gather"})
+	if pid.length() != 32 or not pid.to_lower() == pid:
+		return [false, "feedback_shown returned bad prompt id: " + pid]
+	var shown := _find_type(node, "feedback.shown")
+	if shown.is_empty() or shown["data"]["prompt_id"] != pid or shown["data"]["form"] != "post_match" or int(shown["data"]["version"]) != 2:
+		return [false, "feedback.shown record wrong: " + str(shown)]
+	if shown["data"]["activity"] != "gather":
+		return [false, "feedback.shown activity missing"]
+	# Withdrawing analytics purges unsent shown records, not submitted ones.
+	Facade.set_analytics(false)
+	if not _find_type(node, "feedback.shown").is_empty():
+		return [false, "feedback.shown survived analytics withdrawal"]
+	if _find_type(node, "feedback.submitted").is_empty():
+		return [false, "feedback.submitted purged with analytics"]
+	Facade.set_diagnostics(false)
+	if _find_type(node, "feedback.submitted").is_empty():
+		return [false, "feedback.submitted purged with diagnostics"]
+	# A 1000-code-point multi-byte comment survives queue, save and load.
+	var long_comment := String.chr(0x1F600).repeat(1000)
+	if not Facade.feedback("post_match", {"comment": long_comment}, {"prompt_id": pid}):
+		return [false, "long multi-byte comment rejected"]
+	if not _has_record_with_answer(node, "comment", long_comment):
+		return [false, "long comment mutated in queue"]
+	var path := _dir.path_join("feedback_queue.json")
+	if not node.queue.save(path):
+		return [false, "queue save failed"]
+	var q2 = Queue.new()
+	if not q2.load(path):
+		return [false, "queue load failed"]
+	var found := false
+	for e in q2.entries:
+		var rec: Dictionary = e.get("record", {})
+		if str(rec.get("type", "")) != "feedback.submitted":
+			continue
+		var answers = rec.get("data", {}).get("answers", {})
+		if typeof(answers) == TYPE_DICTIONARY and str(answers.get("comment", "")) == long_comment:
+			found = true
+			break
+	if not found:
+		return [false, "long comment did not survive save and load"]
+	return [true, "ok"]
+
+func test_feedback_client_redaction_and_anonymous() -> Array:
+	var fake = FakeTransport.new()
+	_install({"analytics": "opt_out", "diagnostics": "opt_out"}, fake, null, _feedback_forms())
+	var node = Facade.node()
+	Facade.redact("abc")
+	if not Facade.feedback("short", {"comment": "abcdef"}):
+		return [false, "short comment rejected"]
+	var rec := _find_type(node, "feedback.submitted")
+	var comment := str(rec["data"]["answers"]["comment"])
+	if comment.length() > 10:
+		return [false, "redacted comment exceeded max_len: %s (%d)" % [comment, comment.length()]]
+	if comment != "[redacted]":
+		return [false, "redacted comment wrong: " + comment]
+	# Anonymous submitted and shown records get fresh ids and no match context.
+	Facade.set_match_context("r_abc", "m_0123456789abcdef", 2)
+	var real_install := str(node.install_id)
+	var real_run := str(node.app_run_id)
+	if not Facade.feedback("anon", {"fun": 3, "comment": "hidden"}):
+		return [false, "anonymous feedback rejected"]
+	var pid := Facade.feedback_shown("anon")
+	if pid == "":
+		return [false, "anonymous feedback_shown refused"]
+	var anon_sub := {}
+	for r in _all_type(node, "feedback.submitted"):
+		if str(r["data"]["form"]) == "anon":
+			anon_sub = r
+			break
+	var anon_shown := {}
+	for r in _all_type(node, "feedback.shown"):
+		if str(r["data"]["form"]) == "anon":
+			anon_shown = r
+			break
+	if anon_sub.is_empty() or anon_shown.is_empty():
+		return [false, "anonymous records missing"]
+	var sub_ctx: Dictionary = anon_sub["context"]
+	var shown_ctx: Dictionary = anon_shown["context"]
+	for ctx in [sub_ctx, shown_ctx]:
+		if str(ctx["install_id"]).length() != 32 or str(ctx["app_run_id"]).length() != 32:
+			return [false, "anonymous ids missing: " + str(ctx)]
+		if str(ctx["install_id"]) == real_install or str(ctx["app_run_id"]) == real_run:
+			return [false, "anonymous record reused real ids: " + str(ctx)]
+		if ctx["room_id"] != null or ctx["match_id"] != null or ctx["round"] != null:
+			return [false, "anonymous record kept match context: " + str(ctx)]
+	if sub_ctx["install_id"] == shown_ctx["install_id"] or sub_ctx["app_run_id"] == shown_ctx["app_run_id"]:
+		return [false, "anonymous records shared ids"]
+	# Other records and node identity are unaffected.
+	if str(node.install_id) != real_install or str(node.app_run_id) != real_run:
+		return [false, "anonymous submission changed node ids"]
+	if not Facade.feedback("post_match", {"fun": 5}):
+		return [false, "normal feedback after anonymous rejected"]
+	var normal := {}
+	for r in _all_type(node, "feedback.submitted"):
+		if str(r["data"]["form"]) == "post_match":
+			normal = r
+	if normal.is_empty() or str(normal["context"]["install_id"]) != real_install or normal["context"]["room_id"] != "r_abc":
+		return [false, "normal record context changed by anonymous form: " + str(normal)]
+	return [true, "ok"]
+
+func test_feedback_rejected_response_count() -> Array:
+	var fake = FakeTransport.new()
+	_install({"analytics": "opt_out", "diagnostics": "opt_in"}, fake, null, _feedback_forms())
+	var node = Facade.node()
+	if not node.screen("lobby"):
+		return [false, "screen rejected"]
+	if not Facade.feedback("post_match", {"fun": 4}):
+		return [false, "feedback rejected"]
+	fake.responses = [{"code": 200, "text": "{\"accepted\":1,\"rejected\":[{\"index\":0,\"code\":\"x\"}]}"}]
+	Facade.flush()
+	if int(node.queue.dropped.get("rejected", 0)) != 1:
+		return [false, "rejected count not recorded: " + str(node.queue.dropped)]
+	fake.responses = [{"code": 202, "text": "{\"accepted\":1,\"rejected\":[{\"index\":0,\"code\":\"x\"}]}"}]
+	if not node.screen("menu"):
+		return [false, "second screen rejected"]
+	Facade.flush()
+	if int(node.queue.dropped.get("rejected", 0)) != 1:
+		return [false, "202 response counted rejected records"]
 	return [true, "ok"]

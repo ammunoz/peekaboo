@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ammunoz/peekaboo/internal/crash"
+	"github.com/ammunoz/peekaboo/internal/feedback"
 	"github.com/ammunoz/peekaboo/internal/manifest"
 	"github.com/ammunoz/peekaboo/internal/store"
 )
@@ -25,16 +26,59 @@ func (s *Server) resolveServer(ctx context.Context, gameID, want string, nowMS i
 	return "client", nil
 }
 
-func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.Manifest, v *validatedRecord, nowMS int64) error {
+func (s *Server) batchFormLookup(ctx context.Context, gameID string) formLookup {
+	type key struct {
+		id      string
+		version int
+	}
+	type result struct {
+		form *manifest.FeedbackForm
+		err  error
+	}
+	cache := map[key]result{}
+	return func(id string, version int) (*manifest.FeedbackForm, error) {
+		if s.st == nil {
+			return nil, nil
+		}
+		k := key{id, version}
+		if r, ok := cache[k]; ok {
+			return r.form, r.err
+		}
+		row, err := s.st.GetFeedbackForm(ctx, gameID, id, version)
+		if errors.Is(err, store.ErrNotFound) {
+			cache[k] = result{}
+			return nil, nil
+		}
+		if err != nil {
+			cache[k] = result{err: err}
+			return nil, err
+		}
+		f, err := feedback.ParseForm(row.Definition)
+		if err != nil {
+			cache[k] = result{err: err}
+			return nil, err
+		}
+		cache[k] = result{form: f}
+		return f, nil
+	}
+}
+
+func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.Manifest, v *validatedRecord, nowMS int64) (bool, string, error) {
 	gameID := game.GameID
 	serverID, err := s.resolveServer(ctx, gameID, v.ServerID, nowMS)
 	if err != nil {
-		return err
+		return false, "", err
 	}
 	runID := v.Ctx.AppRunID
 	switch v.Type {
+	case "feedback.submitted", "feedback.shown":
+		n, err := s.storeFeedback(ctx, gameID, serverID, m, v, nowMS)
+		if err != nil {
+			return false, "", err
+		}
+		return n > 0, serverID, nil
 	case "run_start":
-		return s.st.StartClientRun(ctx, store.Run{
+		return false, "", s.st.StartClientRun(ctx, store.Run{
 			GameID:       gameID,
 			ServerID:     serverID,
 			RunID:        runID,
@@ -48,17 +92,17 @@ func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.
 	case "run_end":
 		reason, _ := reqString(v.DataObj, "reason", MaxStringBytes)
 		_ = reason
-		return s.st.EndRun(ctx, gameID, serverID, runID, v.Time, "stopped", true)
+		return false, "", s.st.EndRun(ctx, gameID, serverID, runID, v.Time, "stopped", true)
 	case "unclean_exit":
 		prev, _ := reqString(v.DataObj, "previous_app_run_id", MaxStringBytes)
 		if prev != "" {
 			if err := s.st.EndRun(ctx, gameID, serverID, prev, v.Time, "crashed", false); err != nil {
-				return err
+				return false, "", err
 			}
 		}
-		return s.storeClientError(ctx, gameID, serverID, v, prev, nowMS)
+		return false, "", s.storeClientError(ctx, gameID, serverID, v, prev, nowMS)
 	case "error":
-		return s.storeClientError(ctx, gameID, serverID, v, runID, nowMS)
+		return false, "", s.storeClientError(ctx, gameID, serverID, v, runID, nowMS)
 	case "frame_rate":
 		p50, _ := reqFloat(v.DataObj, "fps_p50")
 		p95, _ := reqFloat(v.DataObj, "fps_p95")
@@ -68,20 +112,20 @@ func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.
 			{RunID: runID, Metric: "client.frame_rate.p95", TS: v.Time, Value: p95},
 			{RunID: runID, Metric: "client.frame_rate.worst_frame_ms", TS: v.Time, Value: worst},
 		}
-		return s.st.InsertClientSamples(ctx, gameID, serverID, v.RecordID, samples)
+		return false, "", s.st.InsertClientSamples(ctx, gameID, serverID, v.RecordID, samples)
 	case "load_time":
 		stage, _ := reqString(v.DataObj, "stage", MaxStringBytes)
 		ms, _ := reqInt(v.DataObj, "ms")
-		return s.st.InsertClientSamples(ctx, gameID, serverID, v.RecordID, []store.Sample{
+		return false, "", s.st.InsertClientSamples(ctx, gameID, serverID, v.RecordID, []store.Sample{
 			{RunID: runID, Metric: "client.load_time." + stage, TS: v.Time, Value: float64(ms)},
 		})
 	case "device_info":
 		seen, err := s.st.HasDeviceInfoEvent(ctx, gameID, v.Ctx.InstallID)
 		if err != nil {
-			return err
+			return false, "", err
 		}
 		if seen {
-			return nil
+			return false, "", nil
 		}
 		payload := buildEventPayload("device_info", v.Data, v, nil)
 		_, err = s.st.InsertEvents(ctx, gameID, serverID, []store.Event{{
@@ -98,7 +142,7 @@ func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.
 			Platform:   v.Ctx.Platform,
 			Payload:    payload,
 		}})
-		return err
+		return false, "", err
 	case "screen_view", "funnel_step":
 		name := "client." + v.Type
 		payload := buildEventPayload(v.Type, v.Data, v, nil)
@@ -116,7 +160,7 @@ func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.
 			Platform:   v.Ctx.Platform,
 			Payload:    payload,
 		}})
-		return err
+		return false, "", err
 	default:
 		if strings.HasPrefix(v.Type, "game.") {
 			payload := buildEventPayload(v.Type, v.Data, v, nil)
@@ -138,10 +182,80 @@ func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.
 				Platform:   v.Ctx.Platform,
 				Payload:    payload,
 			}})
-			return err
+			return false, "", err
 		}
 	}
-	return nil
+	return false, "", nil
+}
+
+func (s *Server) storeFeedback(ctx context.Context, gameID, serverID string, m *manifest.Manifest, v *validatedRecord, nowMS int64) (int, error) {
+	fb := v.Feedback
+	if fb == nil || fb.Form == nil {
+		return 0, errors.New("ingest: missing feedback data")
+	}
+	fc := store.FeedbackContext{
+		GameID:      gameID,
+		ServerID:    serverID,
+		RecordID:    v.RecordID,
+		FormID:      fb.Form.ID,
+		FormVersion: fb.Form.Version,
+		Source:      "client",
+		RunID:       v.Ctx.AppRunID,
+		InstallID:   v.Ctx.InstallID,
+		RoomID:      derefString(v.Ctx.RoomID),
+		MatchID:     derefString(v.Ctx.MatchID),
+		Round:       v.Ctx.Round,
+		Release:     v.Ctx.GameVersion,
+		Platform:    v.Ctx.Platform,
+		PromptID:    fb.PromptID,
+		OccurredAt:  v.Time,
+		ReceivedAt:  nowMS,
+	}
+	if matchID := derefString(v.Ctx.MatchID); matchID != "" && v.Ctx.Round != nil {
+		activity, err := s.st.FeedbackRoundActivity(ctx, gameID, serverID, matchID, *v.Ctx.Round)
+		if err != nil {
+			return 0, err
+		}
+		fc.Activity = activity
+	}
+	if fc.Activity == "" && fb.Activity != "" && activityDeclared(m, fb.Activity) {
+		fc.Activity = fb.Activity
+	}
+	if m != nil && m.PlayerIdentity == "persistent" {
+		known, err := s.st.FeedbackPlayerKnown(ctx, gameID, v.Ctx.InstallID)
+		if err != nil {
+			return 0, err
+		}
+		if known {
+			fc.PlayerRef = v.Ctx.InstallID
+		}
+	}
+	if fb.Form.Anonymous {
+		feedback.Anonymize(&fc)
+	}
+	switch v.Type {
+	case "feedback.submitted":
+		return s.st.InsertFeedbackResponses(ctx, []store.FeedbackResponse{{
+			FeedbackContext: fc,
+			HasComment:      fb.HasComment,
+			Answers:         fb.Answers,
+		}})
+	case "feedback.shown":
+		return s.st.InsertFeedbackPrompts(ctx, []store.FeedbackPrompt{{FeedbackContext: fc}})
+	}
+	return 0, nil
+}
+
+func activityDeclared(m *manifest.Manifest, id string) bool {
+	if m == nil || id == "" {
+		return false
+	}
+	for _, a := range m.Activities {
+		if a.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) storeClientError(ctx context.Context, gameID, serverID string, v *validatedRecord, runID string, nowMS int64) error {

@@ -233,3 +233,63 @@ func test_persistence_roundtrip() -> Array:
 		return [false, "loaded queue mismatch"]
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	return [true, "ok"]
+
+func test_load_normalizes_whole_numbers() -> Array:
+	var path := "user://peekaboo_test_queue_norm_%d.json" % Time.get_ticks_usec()
+	var rec := _rec("feedback.submitted", {}, 1)
+	rec["time"] = 1798521784609
+	rec["context"]["round"] = 2
+	rec["data"] = {"form": "post_match", "version": 1, "answers": {"fun": 4}}
+	var q = Queue.new()
+	q.push(rec, "feedback")
+	if not q.save(path):
+		return [false, "save failed"]
+	var q2 = Queue.new()
+	if not q2.load(path):
+		return [false, "load failed"]
+	var text := JSON.stringify(q2.entries[0]["record"])
+	if text.contains("1798521784609.0"):
+		return [false, "time kept .0 after load: " + text]
+	if not text.contains("\"time\":1798521784609"):
+		return [false, "time not stringified as int: " + text]
+	if not text.contains("\"round\":2"):
+		return [false, "round not stringified as int: " + text]
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	return [true, "ok"]
+
+func test_feedback_sanitize_preserves_long_answers() -> Array:
+	var rec := _rec("feedback.submitted", {}, 1)
+	var long_comment := String.chr(0x1F600).repeat(1000)
+	rec["data"] = {"form": "post_match", "version": 1, "answers": {"comment": long_comment, "fun": 4}}
+	var clean: Dictionary = Queue.sanitize_record(rec)
+	if clean["data"]["answers"]["comment"] != long_comment:
+		return [false, "long comment answer was truncated: len=%d" % str(clean["data"]["answers"]["comment"]).length()]
+	if int(clean["data"]["answers"]["fun"]) != 4:
+		return [false, "numeric answer lost"]
+	var fitted: Dictionary = Queue.fit_record(rec)
+	if fitted.is_empty():
+		return [false, "long comment record did not fit"]
+	if fitted["data"]["answers"]["comment"] != long_comment:
+		return [false, "long comment answer truncated by fit"]
+	return [true, "ok"]
+
+func test_feedback_priority_and_cls_counts() -> Array:
+	if Queue.type_rank({"type": "feedback.shown"}) != 1:
+		return [false, "feedback.shown rank wrong"]
+	if Queue.type_rank({"type": "feedback.submitted"}) != 5:
+		return [false, "feedback.submitted rank wrong"]
+	var q = Queue.new()
+	q.push(_rec("feedback.submitted", {}, 1), "feedback")
+	if q.class_counts().get("feedback", 0) != 1:
+		return [false, "feedback class count missing"]
+	q.push(_rec("feedback.shown", {}, 2), "analytics")
+	# submitted survives capacity eviction; shown is an analytics record.
+	for i in range(260):
+		q.push(_rec("screen_view", {}, i + 3), "analytics")
+	var has_submitted := false
+	for e in q.entries:
+		if str(e["record"]["type"]) == "feedback.submitted":
+			has_submitted = true
+	if not has_submitted:
+		return [false, "feedback.submitted was dropped before lower-priority records"]
+	return [true, "ok"]

@@ -9,6 +9,7 @@ const CORE_EVENT_NAMES := [
 	"player.joined", "player.departed", "match.started", "match.ended",
 	"round.started", "round.finished", "scores.recorded", "player.round",
 ]
+const FEEDBACK_EVENT_NAMES := ["feedback.submitted", "feedback.shown"]
 
 static func _deny(core, cap: String, reason: String) -> bool:
 	if core.has_method("mark_noop"):
@@ -18,7 +19,7 @@ static func _deny(core, cap: String, reason: String) -> bool:
 # Build a core-event entry: {"name","at_ms", optional context fields, "props"}.
 # Returns {"ok": bool, "entry": Dictionary, "error": String}.
 static func make_entry(core, name: String, context: Dictionary, props: Dictionary, player_ref: String = "") -> Dictionary:
-	if not CORE_EVENT_NAMES.has(name) and not name.begins_with("game."):
+	if not CORE_EVENT_NAMES.has(name) and not FEEDBACK_EVENT_NAMES.has(name) and not name.begins_with("game."):
 		return {"ok": false, "entry": {}, "error": "unknown event name"}
 	if typeof(context) != TYPE_DICTIONARY:
 		return {"ok": false, "entry": {}, "error": "invalid context"}

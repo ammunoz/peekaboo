@@ -39,6 +39,9 @@ type Config struct {
 	WebOrigins map[string][]string
 	Now        func() time.Time
 	Logger     *slog.Logger
+	// OnFeedback is called at most once per resolved server per batch when
+	// new feedback rows were stored.
+	OnFeedback func(gameID, serverID string)
 
 	PerIPBurst      int
 	PerIPRate       float64
@@ -55,6 +58,7 @@ type Server struct {
 	anyOrigins map[string]bool
 	now        func() time.Time
 	logger     *slog.Logger
+	onFeedback func(gameID, serverID string)
 	limiter    *limiter
 	sem        chan struct{}
 	ipBurst    float64
@@ -92,6 +96,7 @@ func New(cfg Config) *Server {
 		anyOrigins: map[string]bool{},
 		now:        cfg.Now,
 		logger:     cfg.Logger,
+		onFeedback: cfg.OnFeedback,
 		limiter:    newLimiter(cfg.MaxKeys),
 		sem:        make(chan struct{}, cfg.Concurrency),
 		ipBurst:    float64(cfg.PerIPBurst),
@@ -294,6 +299,7 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request, top map[str
 	}
 
 	m := s.loadManifest(r.Context(), game)
+	forms := s.batchFormLookup(r.Context(), gameID)
 	nowMS := now.UnixMilli()
 	accepted := 0
 	type rejection struct {
@@ -301,18 +307,44 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request, top map[str
 		Code  string `json:"code"`
 	}
 	rejected := make([]rejection, 0)
+	feedbackServers := map[string]bool{}
+	notifyFeedback := func() {
+		if s.onFeedback == nil {
+			return
+		}
+		for serverID := range feedbackServers {
+			s.onFeedback(gameID, serverID)
+		}
+	}
 	for i, raw := range rawRecords {
-		v, code := validateRecord(raw, gameID, m, nowMS)
+		v, code, err := validateRecord(raw, gameID, m, nowMS, forms)
+		if err != nil {
+			notifyFeedback()
+			s.internalError(w, err)
+			return
+		}
 		if code != "" {
 			rejected = append(rejected, rejection{Index: i, Code: code})
 			continue
 		}
-		if err := s.storeRecord(r.Context(), game, m, v, nowMS); err != nil {
+		if v.Type == "feedback.submitted" {
+			if ok, _ := s.limiter.allow("feedback:"+v.Ctx.InstallID, now, 20, 1.0/60.0); !ok {
+				rejected = append(rejected, rejection{Index: i, Code: "feedback_limited"})
+				continue
+			}
+		}
+		newFeedback, serverID, err := s.storeRecord(r.Context(), game, m, v, nowMS)
+		if newFeedback {
+			feedbackServers[serverID] = true
+		}
+		if err != nil {
+			notifyFeedback()
 			s.internalError(w, err)
 			return
 		}
 		accepted++
 	}
+	notifyFeedback()
 	if len(rejected) > 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted, "rejected": rejected})
 		return

@@ -485,6 +485,105 @@ func TestWorkerRecomputeIdempotentAndPurge(t *testing.T) {
 	}
 }
 
+func TestWorkerFeedbackRetention(t *testing.T) {
+	st := openStore(t)
+	game := putManifest(t, st, filepath.Join("..", "..", "testdata", "games", "coop.json"))
+	ctx := context.Background()
+
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	nowMS := now.UnixMilli()
+	const day = int64(24 * 60 * 60 * 1000)
+
+	// A raw event older than raw_days so the raw purge actually runs.
+	oldStart := time.UnixMilli(nowMS - 100*day).UTC().Truncate(24 * time.Hour).UnixMilli()
+	apply(t, st, game, []store.Event{
+		mkEvent("round.started", oldStart+3600*1000, evOpts{match: "m1", round: intp(1), props: map[string]any{"activity": "gather"}}),
+	})
+
+	// Feedback older than 90 days (but within 365) must survive the raw purge;
+	// feedback older than feedback_days must be removed.
+	surviving := store.FeedbackResponse{FeedbackContext: store.FeedbackContext{
+		GameID: game, ServerID: "prod", RecordID: "fb-100d", FormID: "post_match", FormVersion: 1,
+		Source: "client", OccurredAt: oldStart + 3600*1000, ReceivedAt: nowMS,
+	}}
+	expired := store.FeedbackResponse{FeedbackContext: store.FeedbackContext{
+		GameID: game, ServerID: "prod", RecordID: "fb-400d", FormID: "post_match", FormVersion: 1,
+		Source: "client", OccurredAt: nowMS - 400*day, ReceivedAt: nowMS,
+	}}
+	if n, err := st.InsertFeedbackResponses(ctx, []store.FeedbackResponse{surviving, expired}); err != nil || n != 2 {
+		t.Fatalf("InsertFeedbackResponses = %d, %v; want 2", n, err)
+	}
+
+	worker := &aggregate.Worker{
+		Store:        st,
+		RawDays:      90,
+		FeedbackDays: 365,
+		Now:          func() time.Time { return now },
+	}
+	recomputed, purged, err := worker.Tick(ctx)
+	if err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if recomputed != 1 || purged != 1 {
+		t.Fatalf("Tick recomputed=%d purged=%d, want 1, 1", recomputed, purged)
+	}
+	var events int
+	if err := st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM events`).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("events after raw purge = %d, %v; want 0", events, err)
+	}
+	var kept int
+	if err := st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM feedback_responses WHERE record_id = 'fb-100d'`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("100-day feedback count = %d, %v; want 1", kept, err)
+	}
+	var gone int
+	if err := st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM feedback_responses WHERE record_id = 'fb-400d'`).Scan(&gone); err != nil || gone != 0 {
+		t.Fatalf("400-day feedback count = %d, %v; want 0", gone, err)
+	}
+}
+
+func TestWorkerFeedbackTombstoneRetention(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	game := "fb-game"
+
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	nowMS := now.UnixMilli()
+	const day = int64(24 * 60 * 60 * 1000)
+
+	if n, err := st.InsertFeedbackResponses(ctx, []store.FeedbackResponse{
+		{FeedbackContext: store.FeedbackContext{GameID: game, ServerID: "prod", RecordID: "del-2d", FormID: "post_match", FormVersion: 1, Source: "client", OccurredAt: nowMS, ReceivedAt: nowMS}},
+		{FeedbackContext: store.FeedbackContext{GameID: game, ServerID: "prod", RecordID: "del-9d", FormID: "post_match", FormVersion: 1, Source: "client", OccurredAt: nowMS, ReceivedAt: nowMS}},
+	}); err != nil || n != 2 {
+		t.Fatalf("InsertFeedbackResponses = %d, %v; want 2", n, err)
+	}
+	audit := func(at int64) store.AuditEntry {
+		return store.AuditEntry{At: at, Actor: "mod", Role: "moderator", Action: "feedback.delete", GameID: game, Target: "1"}
+	}
+	if err := st.DeleteFeedbackResponse(ctx, game, 1, nowMS-2*day, audit(nowMS-2*day)); err != nil {
+		t.Fatalf("delete 2-day-old response: %v", err)
+	}
+	if err := st.DeleteFeedbackResponse(ctx, game, 2, nowMS-9*day, audit(nowMS-9*day)); err != nil {
+		t.Fatalf("delete 9-day-old response: %v", err)
+	}
+
+	worker := &aggregate.Worker{
+		Store:        st,
+		RawDays:      90,
+		FeedbackDays: 1,
+		Now:          func() time.Time { return now },
+	}
+	if _, _, err := worker.Tick(ctx); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	var kept, gone int
+	if err := st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM feedback_deleted WHERE record_id = 'del-2d'`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("2-day-old tombstone count = %d, %v; want 1", kept, err)
+	}
+	if err := st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM feedback_deleted WHERE record_id = 'del-9d'`).Scan(&gone); err != nil || gone != 0 {
+		t.Fatalf("9-day-old tombstone count = %d, %v; want 0", gone, err)
+	}
+}
+
 func TestWorkerPersistentPlayerRows(t *testing.T) {
 	st := openStore(t)
 	game := putManifest(t, st, filepath.Join("..", "..", "testdata", "games", "persistent-world.json"))

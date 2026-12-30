@@ -795,7 +795,7 @@ func _trim_batch(body: Dictionary) -> void:
 		if body["events"].size() > 0:
 			var ev: Dictionary = body["events"].pop_back()
 			if oversize:
-				var lane := "custom_events" if str(ev.get("name", "")).begins_with("game.") else "core_events"
+				var lane: String = Queues.lane_for(str(ev.get("name", "")))
 				queues.record_drop(lane, "oversize")
 			else:
 				removed_events.push_front(ev)

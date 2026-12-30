@@ -52,10 +52,13 @@ func drop_count(lane: String, reason: String = "overflow") -> int:
 func is_core_event(name: String) -> bool:
 	return CORE_EVENTS.has(name)
 
+static func lane_for(name: String) -> String:
+	return "custom_events" if name.begins_with("game.") or name.begins_with("feedback.") else "core_events"
+
 # Push a core or custom event entry, dropping the oldest on overflow.
 func push_event(entry: Dictionary) -> void:
 	var name := str(entry.get("name", ""))
-	if name.begins_with("game."):
+	if lane_for(name) == "custom_events":
 		_push_list("custom_events", custom_events, entry)
 	else:
 		_push_list("core_events", core_events, entry)
@@ -158,7 +161,7 @@ func prepend_events(entries: Array) -> void:
 	var core_front: Array = []
 	var custom_front: Array = []
 	for e in entries:
-		if typeof(e) == TYPE_DICTIONARY and str(e.get("name", "")).begins_with("game."):
+		if typeof(e) == TYPE_DICTIONARY and lane_for(str(e.get("name", ""))) == "custom_events":
 			custom_front.append(e)
 		else:
 			core_front.append(e)

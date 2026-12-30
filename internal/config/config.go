@@ -58,7 +58,8 @@ type DB struct {
 
 // Retention holds retention settings.
 type Retention struct {
-	RawDays int `toml:"raw_days"`
+	RawDays      int `toml:"raw_days"`
+	FeedbackDays int `toml:"feedback_days"`
 }
 
 // Backup holds backup settings.
@@ -93,7 +94,7 @@ func Default() Config {
 		TailscaleProtocol: TailscaleProtocolHTTPS,
 		RolesFile:         DefaultRolesFile,
 		DB:                DB{Path: "/var/lib/peekaboo/peekaboo.db"},
-		Retention:         Retention{RawDays: 90},
+		Retention:         Retention{RawDays: 90, FeedbackDays: 365},
 		Backup: Backup{
 			Dir:       "/var/backups/peekaboo",
 			KeepDaily: 14,
@@ -182,6 +183,9 @@ func (c *Config) applyDefaults() {
 	if c.Retention.RawDays == 0 {
 		c.Retention.RawDays = 90
 	}
+	if c.Retention.FeedbackDays == 0 {
+		c.Retention.FeedbackDays = 365
+	}
 	if c.Backup.KeepDaily == 0 {
 		c.Backup.KeepDaily = 14
 	}
@@ -194,6 +198,9 @@ func (c *Config) applyDefaults() {
 func (c *Config) Validate() error {
 	if c.Retention.RawDays < 1 {
 		return fmt.Errorf("config: retention.raw_days must be at least 1")
+	}
+	if c.Retention.FeedbackDays < 1 {
+		return fmt.Errorf("config: retention.feedback_days must be at least 1")
 	}
 	if c.Backup.KeepDaily < 1 {
 		return fmt.Errorf("config: backup.keep_daily must be at least 1")

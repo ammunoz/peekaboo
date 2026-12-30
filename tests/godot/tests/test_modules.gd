@@ -8,6 +8,8 @@ const Matches = preload("res://addons/peekaboo/modules/matches.gd")
 const Scores = preload("res://addons/peekaboo/modules/scores.gd")
 const Participation = preload("res://addons/peekaboo/modules/participation.gd")
 const Events = preload("res://addons/peekaboo/modules/events.gd")
+const Feedback = preload("res://addons/peekaboo/modules/feedback.gd")
+const Queues = preload("res://addons/peekaboo/core/queues.gd")
 
 class MockCore:
 	var caps: Dictionary = {}
@@ -272,4 +274,87 @@ func test_events_and_gauges() -> Array:
 		return [false, "unnegotiated event/gauge call enqueued data"]
 	if int(c2.noops.get("gauges", 0)) != 1 or int(c2.noops.get("events", 0)) != 1:
 		return [false, "unnegotiated event/gauge not counted"]
+	return [true, "ok"]
+
+
+func _coop_manifest() -> Dictionary:
+	var path := ProjectSettings.globalize_path("res://").path_join("../../testdata/games/coop.json").simplify_path()
+	var res := Schema.load_file(path)
+	return res["manifest"] if res["ok"] else {}
+
+func _feedback_core(caps: Array) -> MockCore:
+	var c := MockCore.new()
+	c.manifest = _coop_manifest().duplicate(true)
+	var forms: Array = c.manifest.get("feedback", [])
+	if not forms.is_empty():
+		var v3: Dictionary = forms[0].duplicate(true)
+		v3["version"] = 3
+		forms.append(v3)
+	for cap in caps:
+		c.caps[cap] = 1
+	return c
+
+func test_feedback_module() -> Array:
+	var c := _feedback_core(["feedback"])
+	var ctx := {"room_id": "r_abc", "match_id": "m_0123456789abcdef", "round": 0, "player_ref": "seat-1", "activity": "gather"}
+	if not Feedback.feedback(c, "post_match", {"fun": 4, "comment": "great"}, ctx):
+		return [false, "feedback rejected"]
+	if c.events.size() != 1:
+		return [false, "feedback event not queued"]
+	var e: Dictionary = c.events[0]
+	if e["name"] != "feedback.submitted" or e["room_id"] != "r_abc" or e["match_id"] != "m_0123456789abcdef" or int(e["round"]) != 0 or e["player_ref"] != "seat-1":
+		return [false, "feedback entry context wrong: " + str(e)]
+	var props: Dictionary = e["props"]
+	if props.get("form", "") != "post_match" or int(props.get("version", 0)) != 3:
+		return [false, "highest feedback version not chosen: " + str(props)]
+	if props.get("activity", "") != "gather" or int(props["answers"]["fun"]) != 4 or props["answers"]["comment"] != "great":
+		return [false, "feedback props wrong: " + str(props)]
+	var sid := str(props.get("submission_id", ""))
+	if sid.length() != 32 or sid.to_lower() != sid:
+		return [false, "missing or bad submission_id: " + sid]
+	if props.has("player_ref"):
+		return [false, "player_ref leaked into props"]
+	if Feedback.feedback(c, "post_match", {"fun": 99}):
+		return [false, "invalid answer accepted"]
+	if Feedback.feedback(c, "nope", {"fun": 4}):
+		return [false, "undeclared form accepted"]
+	if Feedback.feedback(c, "post_match", {"fun": 4}, {"activity": "nope"}):
+		return [false, "undeclared activity accepted"]
+	if Feedback.feedback(c, "post_match", {"fun": 4}, {"prompt_id": "short"}):
+		return [false, "bad prompt_id accepted"]
+	var pid := Feedback.feedback_shown(c, "post_match", ctx)
+	if pid.length() != 32 or pid.to_lower() != pid:
+		return [false, "feedback_shown returned bad prompt id: " + pid]
+	if c.events.size() != 2:
+		return [false, "feedback.shown event not queued"]
+	var shown: Dictionary = c.events[1]
+	if shown["name"] != "feedback.shown" or shown["props"].get("prompt_id", "") != pid or int(shown["props"].get("version", 0)) != 3:
+		return [false, "feedback.shown entry wrong: " + str(shown)]
+	if str(shown["props"].get("submission_id", "")).length() != 32:
+		return [false, "feedback.shown missing submission_id"]
+	var explicit_pid := "0123456789abcdef0123456789abcdef"
+	if Feedback.feedback_shown(c, "post_match", {"prompt_id": explicit_pid}) != explicit_pid:
+		return [false, "explicit prompt_id not kept"]
+	# submission_id is unchanged across queue take + prepend.
+	var q = Queues.new()
+	q.push_event(e)
+	if q.core_events.size() != 0 or q.custom_events.size() != 1:
+		return [false, "feedback entry placed in wrong lane"]
+	var batch: Dictionary = q.take_batch({"events": 128})
+	q.prepend_events(batch["events"])
+	if q.custom_events.size() != 1 or q.core_events.size() != 0:
+		return [false, "prepended feedback entry changed lane"]
+	if str(q.custom_events[0]["props"].get("submission_id", "")) != sid:
+		return [false, "submission_id changed after prepend"]
+	# Unnegotiated calls are counted no-ops and queue nothing.
+	var c2 := _feedback_core([])
+	if Feedback.feedback(c2, "post_match", {"fun": 4}) or Feedback.feedback_shown(c2, "post_match") != "":
+		return [false, "unnegotiated feedback was accepted"]
+	if c2.events.size() != 0 or int(c2.noops.get("feedback", 0)) != 2:
+		return [false, "unnegotiated feedback not counted no-op: " + str(c2.noops)]
+	# make_entry accepts feedback names but not arbitrary ones.
+	if not Events.make_entry(c, "feedback.submitted", {}, {})["ok"] or not Events.make_entry(c, "feedback.shown", {}, {})["ok"]:
+		return [false, "make_entry rejected feedback event name"]
+	if Events.make_entry(c, "feedback.other", {}, {})["ok"]:
+		return [false, "make_entry accepted unknown feedback event"]
 	return [true, "ok"]

@@ -658,6 +658,554 @@ func seedPersistent(t *testing.T, e *testEnv, install string) {
 	}
 }
 
+func intPtr(v int) *int       { return &v }
+func int64Ptr(v int64) *int64 { return &v }
+
+func testFeedbackForm(version int) manifest.FeedbackForm {
+	return manifest.FeedbackForm{
+		ID:       "post_match",
+		Version:  version,
+		Label:    "Post-match",
+		Headline: "fun",
+		Questions: []manifest.FeedbackQuestion{
+			{Key: "fun", Type: manifest.TypeInt, Min: int64Ptr(1), Max: int64Ptr(5), Label: "How fun was that match?"},
+			{Key: "comment", Type: manifest.TypeString, MaxLen: intPtr(1000), Label: "Anything else?"},
+			{Key: "again", Type: manifest.TypeBool, Label: "Would you play again?"},
+			{Key: "fair", Type: manifest.TypeFloat, Min: int64Ptr(0), Max: int64Ptr(10)},
+			{Key: "length", Type: manifest.TypeEnum, Values: []string{"Too short", "About right", "Too long"}},
+		},
+	}
+}
+
+func (e *testEnv) registerFeedbackForm(form manifest.FeedbackForm) {
+	e.t.Helper()
+	def, hash, err := manifest.FeedbackDefinition(form)
+	if err != nil {
+		e.t.Fatalf("feedback definition: %v", err)
+	}
+	if err := e.st.RegisterFeedbackForms(context.Background(), e.game, []store.FeedbackFormRow{{
+		FormID:      form.ID,
+		Version:     form.Version,
+		Hash:        hash,
+		Definition:  def,
+		FirstSeenAt: e.now.UnixMilli(),
+	}}); err != nil {
+		e.t.Fatalf("register feedback form: %v", err)
+	}
+}
+
+func (e *testEnv) count(q string, args ...any) int {
+	e.t.Helper()
+	var n int
+	if err := e.st.ReadDB().QueryRowContext(context.Background(), q, args...).Scan(&n); err != nil {
+		e.t.Fatalf("count %q: %v", q, err)
+	}
+	return n
+}
+
+func TestFeedbackClientIngest(t *testing.T) {
+	e := newEnv(t, Config{})
+	e.registerFeedbackForm(testFeedbackForm(1))
+
+	comment := strings.Repeat("\U0001F600", 1000)
+	submitted := e.record("feedback.submitted", map[string]any{
+		"form":      "post_match",
+		"version":   1,
+		"answers":   map[string]any{"fun": 4, "comment": comment, "again": true, "fair": 7.5, "length": "About right"},
+		"activity":  "gather",
+		"prompt_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	shown := e.record("feedback.shown", map[string]any{
+		"form":      "post_match",
+		"version":   1,
+		"prompt_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"activity":  "gather",
+	})
+	body := e.batch(submitted, shown)
+	w := e.post(body, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("feedback ingest = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE game_id='minimal-game'`); n != 1 {
+		t.Fatalf("responses = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_prompts WHERE game_id='minimal-game'`); n != 1 {
+		t.Fatalf("prompts = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM events WHERE game_id='minimal-game'`); n != 0 {
+		t.Fatalf("feedback wrote events = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_answers WHERE question_key='comment' AND text=?`, comment); n != 1 {
+		t.Fatalf("comment answer = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE game_id='minimal-game' AND activity='gather' AND source='client' AND server_id='client'`); n != 1 {
+		t.Fatalf("response context = %d", n)
+	}
+
+	// Retry adds nothing.
+	w = e.post(body, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses`); n != 1 {
+		t.Fatalf("responses after retry = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_prompts`); n != 1 {
+		t.Fatalf("prompts after retry = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_answers`); n != 5 {
+		t.Fatalf("answers after retry = %d", n)
+	}
+
+	// A 1001-character comment of 4-byte characters is rejected.
+	tooLong := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1,
+		"answers": map[string]any{"comment": strings.Repeat("\U0001F600", 1001)},
+	})
+	w = e.post(e.batch(tooLong), nil)
+	out := decodeBody(t, w)
+	if w.Code != http.StatusOK {
+		t.Fatalf("too long = %d %s", w.Code, w.Body.String())
+	}
+	if rej := out["rejected"].([]any); len(rej) != 1 || rej[0].(map[string]any)["code"] != "string_too_long" {
+		t.Fatalf("too long rejected = %v", rej)
+	}
+
+	// Client identity fields and unknown fields are rejected.
+	withPlayer := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1,
+		"answers":   map[string]any{"fun": 4},
+		"player_ref": "player-1",
+	})
+	withSubmission := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1,
+		"answers":       map[string]any{"fun": 4},
+		"submission_id": "cccccccccccccccccccccccccccccccc",
+	})
+	w = e.post(e.batch(withPlayer, withSubmission), nil)
+	out = decodeBody(t, w)
+	rej := out["rejected"].([]any)
+	if len(rej) != 2 ||
+		rej[0].(map[string]any)["code"] != "unknown_field" ||
+		rej[1].(map[string]any)["code"] != "unknown_field" {
+		t.Fatalf("client identity rejected = %s", w.Body.String())
+	}
+
+	// Bad prompt id, undeclared question and undeclared form.
+	badPrompt := e.record("feedback.shown", map[string]any{
+		"form": "post_match", "version": 1, "prompt_id": "short",
+	})
+	badQuestion := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1, "answers": map[string]any{"bogus": 1},
+	})
+	badForm := e.record("feedback.submitted", map[string]any{
+		"form": "missing", "version": 1, "answers": map[string]any{"fun": 4},
+	})
+	w = e.post(e.batch(badPrompt, badQuestion, badForm), nil)
+	out = decodeBody(t, w)
+	rej = out["rejected"].([]any)
+	if len(rej) != 3 ||
+		rej[0].(map[string]any)["code"] != "bad_prompt_id" ||
+		rej[1].(map[string]any)["code"] != "undeclared_question" ||
+		rej[2].(map[string]any)["code"] != "undeclared_form" {
+		t.Fatalf("validation codes = %s", w.Body.String())
+	}
+}
+
+func TestFeedbackUnknownServerStoredAsClient(t *testing.T) {
+	e := newEnv(t, Config{})
+	e.registerFeedbackForm(testFeedbackForm(1))
+	record := e.record("feedback.submitted", map[string]any{
+		"form":    "post_match",
+		"version": 1,
+		"answers": map[string]any{"fun": 3},
+	}, func(r *map[string]any) {
+		(*r)["server_id"] = "ghost"
+	})
+	w := e.post(e.batch(record), nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("feedback with unknown server = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE game_id='minimal-game' AND server_id='client'`); n != 1 {
+		t.Fatalf("feedback stored under client = %d", n)
+	}
+}
+
+func TestFeedbackWithoutClientConsentAndNoManifest(t *testing.T) {
+	e := newEnv(t, Config{})
+
+	raw := minimalManifest(t)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	delete(doc, "client")
+	doc["game_id"] = "no-client"
+	body, _ := json.Marshal(doc)
+	e.addGame("no-client", body)
+	e.game = "no-client"
+	e.registerFeedbackForm(testFeedbackForm(1))
+
+	submitted := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4},
+	})
+	shown := e.record("feedback.shown", map[string]any{
+		"form": "post_match", "version": 1, "prompt_id": "dddddddddddddddddddddddddddddddd",
+	})
+	w := e.post(e.batch(submitted, shown), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("no consent = %d %s", w.Code, w.Body.String())
+	}
+	out := decodeBody(t, w)
+	if int(out["accepted"].(float64)) != 1 {
+		t.Fatalf("accepted = %v", out["accepted"])
+	}
+	rej := out["rejected"].([]any)
+	if len(rej) != 1 || rej[0].(map[string]any)["code"] != "analytics_unavailable" {
+		t.Fatalf("shown without consent = %v", rej)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE game_id='no-client'`); n != 1 {
+		t.Fatalf("responses = %d", n)
+	}
+
+	// No manifest loaded, but the form is registered.
+	if err := e.st.UpsertGame(context.Background(), "no-manifest", "Test", e.now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	e.game = "no-manifest"
+	e.registerFeedbackForm(testFeedbackForm(1))
+	submitted = e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1, "answers": map[string]any{"fun": 3},
+	})
+	w = e.post(e.batch(submitted), nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("no manifest = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE game_id='no-manifest'`); n != 1 {
+		t.Fatalf("no-manifest responses = %d", n)
+	}
+}
+
+func TestFeedbackOlderRegisteredVersion(t *testing.T) {
+	e := newEnv(t, Config{})
+	raw := minimalManifest(t)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["game_id"] = "fb-old-version"
+	caps := doc["capabilities"].([]any)
+	doc["capabilities"] = append(caps, "feedback")
+	doc["feedback"] = []any{testFeedbackForm(2)}
+	body, _ := json.Marshal(doc)
+	e.addGame("fb-old-version", body)
+	e.game = "fb-old-version"
+	e.registerFeedbackForm(testFeedbackForm(1))
+	e.registerFeedbackForm(testFeedbackForm(2))
+
+	old := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4},
+	})
+	missing := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 3, "answers": map[string]any{"fun": 4},
+	})
+	w := e.post(e.batch(old, missing), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("old version = %d %s", w.Code, w.Body.String())
+	}
+	out := decodeBody(t, w)
+	if int(out["accepted"].(float64)) != 1 {
+		t.Fatalf("accepted = %v", out["accepted"])
+	}
+	rej := out["rejected"].([]any)
+	if len(rej) != 1 || rej[0].(map[string]any)["code"] != "undeclared_form" {
+		t.Fatalf("missing version = %v", rej)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE game_id='fb-old-version' AND form_version=1`); n != 1 {
+		t.Fatalf("old version rows = %d", n)
+	}
+}
+
+func TestFeedbackAnonymous(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, Config{})
+	form := testFeedbackForm(1)
+	form.Anonymous = true
+	e.registerFeedbackForm(form)
+
+	install := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	modCtx := func(r *map[string]any) {
+		c := (*r)["context"].(map[string]any)
+		c["install_id"] = install
+		c["app_run_id"] = "11111111111111111111111111111111"
+		c["room_id"] = "r_room"
+		c["match_id"] = "m_match"
+		c["round"] = 1
+	}
+	submitted := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4, "comment": "secret"},
+		"activity": "gather", "prompt_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+	}, modCtx)
+	shown := e.record("feedback.shown", map[string]any{
+		"form": "post_match", "version": 1, "prompt_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+	}, modCtx)
+	w := e.post(e.batch(submitted, shown), nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("anonymous = %d %s", w.Code, w.Body.String())
+	}
+	var runID, installID, playerRef, roomID, matchID, activity, promptID, serverID, release, platform string
+	var round sql.NullInt64
+	var occurredAt, receivedAt int64
+	if err := e.st.ReadDB().QueryRowContext(ctx, `
+		SELECT run_id, install_id, player_ref, room_id, match_id, round, activity, prompt_id,
+		       server_id, release, platform, occurred_at, received_at
+		FROM feedback_responses WHERE game_id='minimal-game'`).
+		Scan(&runID, &installID, &playerRef, &roomID, &matchID, &round, &activity, &promptID,
+			&serverID, &release, &platform, &occurredAt, &receivedAt); err != nil {
+		t.Fatal(err)
+	}
+	if runID != "" || installID != "" || playerRef != "" || roomID != "" || matchID != "" || round.Valid {
+		t.Fatalf("anonymous response still linked: run=%q install=%q player=%q room=%q match=%q round=%v",
+			runID, installID, playerRef, roomID, matchID, round)
+	}
+	if activity != "gather" || promptID != "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" ||
+		serverID != "client" || release != "0.1.0" || platform != "linux" {
+		t.Fatalf("anonymous context changed: activity=%q prompt=%q server=%q release=%q platform=%q",
+			activity, promptID, serverID, release, platform)
+	}
+	const hourMS = int64(60 * 60 * 1000)
+	if occurredAt%hourMS != 0 || receivedAt%hourMS != 0 {
+		t.Fatalf("anonymous timestamps not floored: %d %d", occurredAt, receivedAt)
+	}
+	if err := e.st.ReadDB().QueryRowContext(ctx, `
+		SELECT install_id, run_id, player_ref, room_id, match_id FROM feedback_prompts WHERE game_id='minimal-game'`).
+		Scan(&installID, &runID, &playerRef, &roomID, &matchID); err != nil {
+		t.Fatal(err)
+	}
+	if installID != "" || runID != "" || playerRef != "" || roomID != "" || matchID != "" {
+		t.Fatalf("anonymous prompt still linked: install=%q run=%q player=%q room=%q match=%q",
+			installID, runID, playerRef, roomID, matchID)
+	}
+}
+
+func TestFeedbackDeleteInstall(t *testing.T) {
+	e := newEnv(t, Config{})
+	e.registerFeedbackForm(testFeedbackForm(1))
+	installA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	installB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	withInstall := func(install string) func(*map[string]any) {
+		return func(r *map[string]any) {
+			c := (*r)["context"].(map[string]any)
+			c["install_id"] = install
+		}
+	}
+	recA := []map[string]any{
+		e.record("feedback.submitted", map[string]any{
+			"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4, "comment": "from A"},
+		}, withInstall(installA)),
+		e.record("feedback.shown", map[string]any{
+			"form": "post_match", "version": 1, "prompt_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}, withInstall(installA)),
+	}
+	recB := []map[string]any{
+		e.record("feedback.submitted", map[string]any{
+			"form": "post_match", "version": 1, "answers": map[string]any{"fun": 2, "comment": "from B"},
+		}, withInstall(installB)),
+		e.record("feedback.shown", map[string]any{
+			"form": "post_match", "version": 1, "prompt_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		}, withInstall(installB)),
+	}
+	if w := e.post(e.batch(append(recA, recB...)...), nil); w.Code != http.StatusAccepted {
+		t.Fatalf("seed feedback = %d %s", w.Code, w.Body.String())
+	}
+	delBody := []byte(fmt.Sprintf(`{"schema":1,"op":"delete_install","game_id":"minimal-game","install_id":"%s"}`, installA))
+	if w := e.post(delBody, nil); w.Code != http.StatusAccepted {
+		t.Fatalf("delete install = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE install_id=?`, installA); n != 0 {
+		t.Fatalf("responses A = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_prompts WHERE install_id=?`, installA); n != 0 {
+		t.Fatalf("prompts A = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE install_id=?`, installB); n != 1 {
+		t.Fatalf("responses B = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_prompts WHERE install_id=?`, installB); n != 1 {
+		t.Fatalf("prompts B = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_answers WHERE text='from A'`); n != 0 {
+		t.Fatalf("answers A = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_deleted WHERE game_id='minimal-game'`); n != 2 {
+		t.Fatalf("tombstones = %d, want 2", n)
+	}
+	if n := e.count(`SELECT count(*) FROM agg_dirty WHERE game_id='minimal-game'`); n != 0 {
+		t.Fatalf("agg_dirty marks = %d, want 0", n)
+	}
+
+	// Retrying the deleted batch cannot restore the rows.
+	if w := e.post(e.batch(recA...), nil); w.Code != http.StatusAccepted {
+		t.Fatalf("retry A = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE install_id=?`, installA); n != 0 {
+		t.Fatalf("responses A after retry = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_prompts WHERE install_id=?`, installA); n != 0 {
+		t.Fatalf("prompts A after retry = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_answers WHERE text='from A'`); n != 0 {
+		t.Fatalf("answers A after retry = %d", n)
+	}
+}
+
+func TestFeedbackDeleteInstallPersistentByPlayerRef(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, Config{})
+	raw := minimalManifest(t)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["game_id"] = "fb-persist"
+	doc["player_identity"] = "persistent"
+	body, _ := json.Marshal(doc)
+	e.addGame("fb-persist", body)
+	e.game = "fb-persist"
+	install := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	otherInstall := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := e.st.EnsureClientServer(ctx, "fb-persist", e.now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	responses := []store.FeedbackResponse{
+		{FeedbackContext: store.FeedbackContext{
+			GameID: "fb-persist", ServerID: "client", RecordID: "rec1", FormID: "post_match", FormVersion: 1,
+			Source: "client", InstallID: otherInstall, PlayerRef: install, OccurredAt: 1, ReceivedAt: 1,
+		}},
+		{FeedbackContext: store.FeedbackContext{
+			GameID: "fb-persist", ServerID: "client", RecordID: "rec2", FormID: "post_match", FormVersion: 1,
+			Source: "client", InstallID: install, OccurredAt: 1, ReceivedAt: 1,
+		}},
+	}
+	if _, err := e.st.InsertFeedbackResponses(ctx, responses); err != nil {
+		t.Fatal(err)
+	}
+	prompts := []store.FeedbackPrompt{
+		{FeedbackContext: store.FeedbackContext{
+			GameID: "fb-persist", ServerID: "client", RecordID: "pr1", FormID: "post_match", FormVersion: 1,
+			Source: "client", InstallID: otherInstall, PlayerRef: install, PromptID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", OccurredAt: 1, ReceivedAt: 1,
+		}},
+	}
+	if _, err := e.st.InsertFeedbackPrompts(ctx, prompts); err != nil {
+		t.Fatal(err)
+	}
+	delBody := []byte(fmt.Sprintf(`{"schema":1,"op":"delete_install","game_id":"fb-persist","install_id":"%s"}`, install))
+	if w := e.post(delBody, nil); w.Code != http.StatusAccepted {
+		t.Fatalf("persistent delete = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_responses WHERE game_id='fb-persist'`); n != 0 {
+		t.Fatalf("persistent responses = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_prompts WHERE game_id='fb-persist'`); n != 0 {
+		t.Fatalf("persistent prompts = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM feedback_deleted WHERE game_id='fb-persist'`); n != 3 {
+		t.Fatalf("persistent tombstones = %d, want 3", n)
+	}
+}
+
+func TestFeedbackLimiterErrorsAndHook(t *testing.T) {
+	// Feedback submissions are limited to burst 20 per install.
+	e := newEnv(t, Config{})
+	e.registerFeedbackForm(testFeedbackForm(1))
+	recs := make([]map[string]any, 0, 20)
+	for i := 0; i < 20; i++ {
+		recs = append(recs, e.record("feedback.submitted", map[string]any{
+			"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4},
+		}))
+	}
+	if w := e.post(e.batch(recs...), nil); w.Code != http.StatusAccepted {
+		t.Fatalf("20 feedback = %d %s", w.Code, w.Body.String())
+	}
+	oneMore := e.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4},
+	})
+	w := e.post(e.batch(oneMore), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("limited = %d %s", w.Code, w.Body.String())
+	}
+	out := decodeBody(t, w)
+	rej := out["rejected"].([]any)
+	if len(rej) != 1 || rej[0].(map[string]any)["code"] != "feedback_limited" {
+		t.Fatalf("limited rejection = %s", w.Body.String())
+	}
+
+	// A stored definition that does not parse is a server error.
+	e2 := newEnv(t, Config{})
+	e2.registerFeedbackForm(testFeedbackForm(1))
+	if err := e2.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`UPDATE feedback_forms SET definition='not json' WHERE game_id='minimal-game' AND form_id='post_match' AND version=1`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	broken := e2.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4},
+	})
+	if w := e2.post(e2.batch(broken), nil); w.Code != http.StatusInternalServerError {
+		t.Fatalf("parse error = %d %s", w.Code, w.Body.String())
+	}
+
+	// OnFeedback fires at most once per resolved server per batch, including
+	// rows stored before an error ends the batch early.
+	var calls []string
+	e3 := newEnv(t, Config{OnFeedback: func(gameID, serverID string) {
+		calls = append(calls, gameID+"/"+serverID)
+	}})
+	e3.registerFeedbackForm(testFeedbackForm(1))
+	r1 := e3.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4},
+	})
+	r2 := e3.record("feedback.shown", map[string]any{
+		"form": "post_match", "version": 1, "prompt_id": "ffffffffffffffffffffffffffffffff",
+	})
+	body := e3.batch(r1, r2)
+	if w := e3.post(body, nil); w.Code != http.StatusAccepted {
+		t.Fatalf("hook batch = %d %s", w.Code, w.Body.String())
+	}
+	if len(calls) != 1 || calls[0] != "minimal-game/client" {
+		t.Fatalf("hook calls = %v", calls)
+	}
+	if w := e3.post(body, nil); w.Code != http.StatusAccepted {
+		t.Fatalf("hook retry = %d %s", w.Code, w.Body.String())
+	}
+	if len(calls) != 1 {
+		t.Fatalf("hook called again for retry: %v", calls)
+	}
+	// A validation error on a later record still reports the row stored before it.
+	e3.registerFeedbackForm(testFeedbackForm(2))
+	if err := e3.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`UPDATE feedback_forms SET definition='not json' WHERE game_id='minimal-game' AND form_id='post_match' AND version=2`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	good := e3.record("feedback.shown", map[string]any{
+		"form": "post_match", "version": 1, "prompt_id": "abababababababababababababababab",
+	})
+	brokenV2 := e3.record("feedback.submitted", map[string]any{
+		"form": "post_match", "version": 2, "answers": map[string]any{"fun": 4},
+	})
+	if w := e3.post(e3.batch(good, brokenV2), nil); w.Code != http.StatusInternalServerError {
+		t.Fatalf("hook early error = %d %s", w.Code, w.Body.String())
+	}
+	if len(calls) != 2 || calls[1] != "minimal-game/client" {
+		t.Fatalf("hook calls after early error = %v", calls)
+	}
+}
+
 func TestCORS(t *testing.T) {
 	e := newEnv(t, Config{WebOrigins: map[string][]string{"minimal-game": {"https://game.example"}}})
 	// OPTIONS allowed

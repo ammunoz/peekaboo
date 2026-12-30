@@ -34,10 +34,11 @@ type countKey struct {
 // Worker periodically recomputes dirty (game, server, day) tuples and purges
 // raw rows older than the retention window after their final rollup.
 type Worker struct {
-	Store    *store.Store
-	Interval time.Duration
-	RawDays  int
-	Now      func() time.Time
+	Store        *store.Store
+	Interval     time.Duration
+	RawDays      int
+	FeedbackDays int
+	Now          func() time.Time
 	// OnError, when set, receives non-fatal tick errors.
 	OnError func(error)
 }
@@ -81,10 +82,23 @@ func (w *Worker) Tick(ctx context.Context) (recomputed int, purged int, err erro
 		rawDays = 90
 	}
 	purged, perr := Purge(ctx, w.Store, nowMS, rawDays)
+	feedbackDays := w.FeedbackDays
+	if feedbackDays <= 0 {
+		feedbackDays = 365
+	}
+	day := int64(24 * 60 * 60 * 1000)
+	tombstoneDays := feedbackDays
+	if tombstoneDays < 8 {
+		tombstoneDays = 8
+	}
+	_, ferr := w.Store.PurgeFeedback(ctx, nowMS-int64(feedbackDays)*day, nowMS-int64(tombstoneDays)*day)
 	if rerr != nil {
 		return recomputed, purged, rerr
 	}
-	return recomputed, purged, perr
+	if perr != nil {
+		return recomputed, purged, perr
+	}
+	return recomputed, purged, ferr
 }
 
 // RecomputeDirty recomputes every dirty (game, server, day) tuple, each in its

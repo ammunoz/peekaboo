@@ -299,6 +299,7 @@ var supportedCapabilities = map[string]int{
 	"matches":       1,
 	"scores":        1,
 	"participation": 1,
+	"feedback":      1,
 }
 
 // negotiate computes the capability intersection with the lower version.

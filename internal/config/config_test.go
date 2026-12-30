@@ -21,11 +21,54 @@ web_origins = ["https://game.example"]
 	if cfg.Listen.Agent != "127.0.0.1:8788" || cfg.Listen.Ingest != "127.0.0.1:8789" {
 		t.Fatalf("default listeners not applied: %+v", cfg.Listen)
 	}
-	if cfg.Retention.RawDays != 90 || cfg.Backup.KeepDaily != 14 {
+	if cfg.Retention.RawDays != 90 || cfg.Retention.FeedbackDays != 365 || cfg.Backup.KeepDaily != 14 {
 		t.Fatalf("defaults not applied: %+v %+v", cfg.Retention, cfg.Backup)
 	}
 	if cfg.RolesFile != DefaultRolesFile {
 		t.Fatalf("roles file = %q", cfg.RolesFile)
+	}
+}
+
+func TestRetentionFeedbackDays(t *testing.T) {
+	// Default.
+	cfg, err := Parse([]byte(`dev = true`))
+	if err != nil {
+		t.Fatalf("Parse default: %v", err)
+	}
+	if cfg.Retention.FeedbackDays != 365 {
+		t.Fatalf("default feedback_days = %d, want 365", cfg.Retention.FeedbackDays)
+	}
+	// An explicit 0 becomes the default, like raw_days.
+	cfg, err = Parse([]byte(`
+dev = true
+[retention]
+feedback_days = 0
+`))
+	if err != nil {
+		t.Fatalf("Parse explicit 0: %v", err)
+	}
+	if cfg.Retention.FeedbackDays != 365 {
+		t.Fatalf("feedback_days 0 = %d, want 365", cfg.Retention.FeedbackDays)
+	}
+	// Override.
+	cfg, err = Parse([]byte(`
+dev = true
+[retention]
+feedback_days = 30
+`))
+	if err != nil {
+		t.Fatalf("Parse override: %v", err)
+	}
+	if cfg.Retention.FeedbackDays != 30 {
+		t.Fatalf("feedback_days = %d, want 30", cfg.Retention.FeedbackDays)
+	}
+	// Negative is rejected.
+	if _, err := Parse([]byte(`
+dev = true
+[retention]
+feedback_days = -1
+`)); err == nil || !strings.Contains(err.Error(), "feedback_days") {
+		t.Fatalf("feedback_days -1: got %v, want validation error", err)
 	}
 }
 

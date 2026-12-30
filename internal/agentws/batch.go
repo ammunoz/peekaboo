@@ -88,8 +88,15 @@ func (c *connection) handleBatch(env *Envelope) {
 
 	// Events.
 	var events []store.Event
+	var fb feedbackBatch
 	if c.negotiated["events"] > 0 {
 		for i, ev := range body.Events {
+			if strings.HasPrefix(ev.Name, "feedback.") {
+				if path, code := c.collectFeedback(m, ev, i, now, &fb); code != "" {
+					addReject(path, code)
+				}
+				continue
+			}
 			skip, path, code := c.validateEvent(m, ev, i, now)
 			if code != "" {
 				addReject(path, code)
@@ -144,6 +151,37 @@ func (c *connection) handleBatch(env *Envelope) {
 		counts["events"] = n
 	} else {
 		counts["events"] = len(events)
+	}
+
+	// Feedback.
+	if fb.err != nil {
+		_ = c.sendError("store_error", fb.err.Error(), false, "")
+		return
+	}
+	if len(fb.responses) > 0 || len(fb.prompts) > 0 {
+		if c.srv.store == nil {
+			counts["events"] += len(fb.responses) + len(fb.prompts)
+		} else {
+			ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+			var nResp, nPrompt int
+			var err error
+			if len(fb.responses) > 0 {
+				nResp, err = c.srv.store.InsertFeedbackResponses(ctx, fb.responses)
+			}
+			if err == nil && len(fb.prompts) > 0 {
+				nPrompt, err = c.srv.store.InsertFeedbackPrompts(ctx, fb.prompts)
+			}
+			cancel()
+			if err != nil {
+				_ = c.sendError("store_error", err.Error(), false, "")
+				return
+			}
+			n := nResp + nPrompt
+			counts["events"] += n
+			if n > 0 {
+				c.srv.hub.Publish(hub.Event{Type: "feedback", GameID: c.gameID, ServerID: c.serverID})
+			}
+		}
 	}
 
 	// Gauges / samples.
@@ -311,22 +349,30 @@ func (c *connection) saveBatchAck(batchID string, ack BatchAckBody) ([]byte, err
 	return nil, nil
 }
 
+// validateEventTime checks an event's name and timestamp bounds.
+func validateEventTime(ev EventEntry, base string, now int64) (path, code string) {
+	if strings.TrimSpace(ev.Name) == "" {
+		return base + ".name", "missing_name"
+	}
+	if ev.AtMS <= 0 {
+		return base + ".at_ms", "invalid_event"
+	}
+	if now-ev.AtMS > MaxEventAgeMS {
+		return base + ".at_ms", "event_too_old"
+	}
+	if ev.AtMS > now+MaxEventFutureMS {
+		return base + ".at_ms", "event_in_future"
+	}
+	return "", ""
+}
+
 // validateEvent validates one event entry. It returns skip=true for a call to
 // a capability that was not negotiated (a counted no-op), or a reject path and
 // code when the event is invalid.
 func (c *connection) validateEvent(m *manifest.Manifest, ev EventEntry, idx int, now int64) (skip bool, path string, code string) {
 	base := fmt.Sprintf("events.%d", idx)
-	if strings.TrimSpace(ev.Name) == "" {
-		return false, base + ".name", "missing_name"
-	}
-	if ev.AtMS <= 0 {
-		return false, base + ".at_ms", "invalid_event"
-	}
-	if now-ev.AtMS > MaxEventAgeMS {
-		return false, base + ".at_ms", "event_too_old"
-	}
-	if ev.AtMS > now+MaxEventFutureMS {
-		return false, base + ".at_ms", "event_in_future"
+	if p, c := validateEventTime(ev, base, now); c != "" {
+		return false, p, c
 	}
 	for k := range ev.Props {
 		if manifest.IsReservedKey(k) {

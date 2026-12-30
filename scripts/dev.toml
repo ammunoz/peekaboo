@@ -11,6 +11,7 @@ path = "/tmp/peekaboo-dev/peekaboo-dev.db"
 
 [retention]
 raw_days = 90
+feedback_days = 365
 
 [backup]
 dir = "/tmp/peekaboo-dev/peekaboo-backups"

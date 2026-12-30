@@ -324,6 +324,10 @@ func (s *Store) DeleteInstall(ctx context.Context, gameID, installID string, per
 				[]any{gameID}},
 			{`DELETE FROM runs WHERE game_id = ? AND install_id = ?`,
 				[]any{gameID, installID}},
+			{`DELETE FROM feedback_responses WHERE game_id = ? AND install_id = ?`,
+				[]any{gameID, installID}},
+			{`DELETE FROM feedback_prompts WHERE game_id = ? AND install_id = ?`,
+				[]any{gameID, installID}},
 		}
 		if persistent {
 			stmts = append(stmts,
@@ -349,7 +353,60 @@ func (s *Store) DeleteInstall(ctx context.Context, gameID, installID string, per
 					args []any
 				}{`DELETE FROM players WHERE game_id = ? AND player_ref = ?`,
 					[]any{gameID, installID}},
+				struct {
+					q    string
+					args []any
+				}{`DELETE FROM feedback_responses WHERE game_id = ? AND player_ref = ?`,
+					[]any{gameID, installID}},
+				struct {
+					q    string
+					args []any
+				}{`DELETE FROM feedback_prompts WHERE game_id = ? AND player_ref = ?`,
+					[]any{gameID, installID}},
 			)
+		}
+		// Leave deletion tombstones for feedback responses and prompts so a
+		// queued retry cannot bring deleted text back.
+		nowMS := time.Now().UnixMilli()
+		tombstones := []struct {
+			q    string
+			args []any
+		}{
+			{`INSERT INTO feedback_deleted (game_id, record_id, deleted_at)
+				SELECT game_id, record_id, ? FROM feedback_responses
+				WHERE game_id = ? AND install_id = ?
+				ON CONFLICT (game_id, record_id) DO NOTHING`,
+				[]any{nowMS, gameID, installID}},
+			{`INSERT INTO feedback_deleted (game_id, record_id, deleted_at)
+				SELECT game_id, record_id, ? FROM feedback_prompts
+				WHERE game_id = ? AND install_id = ?
+				ON CONFLICT (game_id, record_id) DO NOTHING`,
+				[]any{nowMS, gameID, installID}},
+		}
+		if persistent {
+			tombstones = append(tombstones,
+				struct {
+					q    string
+					args []any
+				}{`INSERT INTO feedback_deleted (game_id, record_id, deleted_at)
+					SELECT game_id, record_id, ? FROM feedback_responses
+					WHERE game_id = ? AND player_ref = ?
+					ON CONFLICT (game_id, record_id) DO NOTHING`,
+					[]any{nowMS, gameID, installID}},
+				struct {
+					q    string
+					args []any
+				}{`INSERT INTO feedback_deleted (game_id, record_id, deleted_at)
+					SELECT game_id, record_id, ? FROM feedback_prompts
+					WHERE game_id = ? AND player_ref = ?
+					ON CONFLICT (game_id, record_id) DO NOTHING`,
+					[]any{nowMS, gameID, installID}},
+			)
+		}
+		for _, st := range tombstones {
+			if _, err := tx.ExecContext(ctx, st.q, st.args...); err != nil {
+				return fmt.Errorf("store: delete install feedback tombstones: %w", err)
+			}
 		}
 		for _, st := range stmts {
 			if _, err := tx.ExecContext(ctx, st.q, st.args...); err != nil {

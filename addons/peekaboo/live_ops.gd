@@ -21,6 +21,7 @@ const Matches = preload("res://addons/peekaboo/modules/matches.gd")
 const Scores = preload("res://addons/peekaboo/modules/scores.gd")
 const Participation = preload("res://addons/peekaboo/modules/participation.gd")
 const Events = preload("res://addons/peekaboo/modules/events.gd")
+const Feedback = preload("res://addons/peekaboo/modules/feedback.gd")
 
 const DEFAULT_URL := "ws://127.0.0.1:8788/v1/server"
 const ENV_URL := "PEEKABOO_URL"
@@ -234,6 +235,26 @@ static func event(name: String, props: Dictionary = {}, context: Dictionary = {}
 			n.client_event(name, props if typeof(props) == TYPE_DICTIONARY else {})
 		return
 	Events.event(n, name, props, context)
+
+static func feedback_shown(form_id: String, context: Dictionary = {}) -> String:
+	var n := _installed_node()
+	if n == null:
+		return ""
+	if _role == "client" or str(n.get("role")) == "client":
+		if n.has_method("feedback_shown"):
+			return str(n.feedback_shown(form_id, context))
+		return ""
+	return Feedback.feedback_shown(n, form_id, context)
+
+static func feedback(form_id: String, answers: Dictionary, context: Dictionary = {}) -> bool:
+	var n := _installed_node()
+	if n == null:
+		return false
+	if _role == "client" or str(n.get("role")) == "client":
+		if n.has_method("feedback"):
+			return bool(n.feedback(form_id, answers, context))
+		return false
+	return Feedback.feedback(n, form_id, answers, context)
 
 static func set_room(room_id: String, state: Dictionary) -> void:
 	var n := _server_node()
