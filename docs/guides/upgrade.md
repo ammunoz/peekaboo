@@ -165,6 +165,7 @@ the game**.
 4. Confirm the new version's CLI surface and that the UI is served:
 
    ```sh
+   /opt/peekaboo/bin/peekaboo version
    /opt/peekaboo/bin/peekaboo help
    sudo -u peekaboo /opt/peekaboo/bin/peekaboo list-servers \
      --config /etc/peekaboo/peekaboo.toml

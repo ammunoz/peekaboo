@@ -25,11 +25,23 @@ crash reports and admin actions, on the same VPS as the game server.
 Quick checks from a checkout:
 
 ```sh
-make test          # Go, web build, Godot addon tests
+make check         # gofmt, web build/typecheck, vet, shellcheck, actionlint, docs, hooks, Go tests
+make verify        # check plus race, Godot tests, conformance, govulncheck, gitleaks
+make test          # Go and Godot addon tests
 make conformance   # example game against a real throwaway service
 make demo          # temporary local service with 30 days of sample data, no header extension
 make docs-check    # relative link check
+make hooks         # install the git hooks (pre-commit check, pre-push private-name check)
 ```
+
+`make check` needs Go, Node/npm, shellcheck, Python 3 and git. `make verify` also needs gcc
+(for `test-race`), Godot 4.5+, jq and curl. `make image-test` needs Docker with Compose.
+`make` fails with `error: <tool> not found` when a tool is missing.
+
+The installed binary reports its build version with `peekaboo version`. Released images,
+archives and the Godot addon zip are listed in
+[deployment.md](docs/guides/deployment.md#release-assets); Compose defaults to the published
+image (see [docker.md](docs/guides/docker.md#3-install)).
 
 Layout: `cmd/peekaboo` (service), `cmd/peekaboo-ctl` (root helper), `internal/` (Go packages),
 `web/` (admin UI), `addons/peekaboo/` (Godot addon, static API `LiveOps`), `examples/minimal-game/`,

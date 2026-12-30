@@ -29,9 +29,8 @@ the nftables guard (`deploy/nftables/peekaboo.nft`), the Caddy fragment
 - `systemd`, `nftables`, `curl`, `ca-certificates`.
 - **Caddy 2.10 or newer** (`caddy`), for the public telemetry route only (the snippet uses `request_body` and `log_skip`).
 - **Tailscale** from the official apt repository, for admin access.
-- The release archive from `make dist` (containing `bin/peekaboo`,
-  `bin/peekaboo-ctl`, `bin/SHA256SUMS` and `deploy/`), built on a build host or
-  on the VPS.
+- A release archive from GitHub Releases (or from `make dist`), built on a
+  build host or on the VPS. See [Release assets](#release-assets).
 
 The installer does not install game servers, game units, Caddy, or Tailscale
 packages; it configures Peekaboo and stops if a prerequisite is missing.
@@ -62,16 +61,23 @@ game server; starting a game never starts Peekaboo. It does require
 
 ## 2. Install
 
-Build release archives on a build machine (or on the VPS):
+### Release assets
 
-```sh
-make dist
-```
+Each `vX.Y.Z` release publishes:
 
-This writes `dist/peekaboo-<version>-linux-<arch>.tar.gz` for `amd64` and `arm64`.
-Each archive extracts to one top-level directory,
-`peekaboo-<version>-linux-<arch>/`, containing `bin/peekaboo`,
-`bin/peekaboo-ctl`, `bin/SHA256SUMS` and `deploy/`.
+- `peekaboo-<version>-linux-amd64.tar.gz` and
+  `peekaboo-<version>-linux-arm64.tar.gz`. Each extracts to one top-level
+  directory, `peekaboo-<version>-linux-<arch>/`, containing `bin/peekaboo`,
+  `bin/peekaboo-ctl`, `bin/SHA256SUMS` and `deploy/`.
+- `peekaboo-addon-<version>.zip`. Unzip it into a Godot project root; it
+  creates `addons/peekaboo/`.
+- `SHA256SUMS` covering the three archives.
+
+The container image is published as `ghcr.io/ammunoz/peekaboo` for `amd64` and `arm64`, tagged
+`X.Y.Z`, `X.Y` and `latest`; see [docker.md](docker.md#3-install).
+
+To build the same files locally (including the addon zip), run `make dist` on a
+build machine or on the VPS. It writes them to `dist/`.
 
 Copy the matching archive to the VPS, extract it, verify the binaries and run the
 installer from the extracted top-level directory. On the VPS:
@@ -80,6 +86,7 @@ installer from the extracted top-level directory. On the VPS:
 tar -xzf peekaboo-*-linux-amd64.tar.gz
 cd peekaboo-*-linux-amd64
 sha256sum -c bin/SHA256SUMS
+./bin/peekaboo version
 
 sudo deploy/install.sh \
   --bins bin \

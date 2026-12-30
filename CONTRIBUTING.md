@@ -9,9 +9,40 @@ Contributions are welcome: bug reports, fixes, new modules, docs and examples.
 - Keep each pull request focused. Unrelated cleanups are easier to review separately.
 - By contributing, you agree that your contribution is licensed under the [MIT License](LICENSE)
   and that you have the right to submit it.
-- Run `make test`. Also run `make conformance` when your change touches the Go service, addon,
-  example game or deploy scripts, and `make docs-check` when you change documentation. Say in
-  the description what you could not run (for example if you do not have Godot installed).
+- Run `make check` before opening a pull request. It covers gofmt, the web build and typecheck,
+  `go vet`, shellcheck, actionlint, docs links, the hook tests and `go test`.
+- Run `make verify` when your change touches the Go service, addon, example game or deploy
+  scripts. It adds `test-race`, the Godot addon tests, `conformance`, `govulncheck` and
+  `gitleaks`. Say in the description what you could not run (for example if you do not have
+  Godot installed).
+- Required tools: Go, Node/npm, shellcheck, Python 3 and git for `make check`; gcc (for
+  `test-race`), Godot 4.5+, jq and curl for `make verify`. `make image-test` needs Docker with
+  Compose. Missing tools fail with `error: <tool> not found`.
+- Install the git hooks with `make hooks` (`core.hooksPath .githooks`). The pre-commit hook runs
+  `make check`; the pre-push hook runs `scripts/private-names.sh`.
+
+### Private-name check
+
+The pre-push hook blocks a push that contains a name from your local private-name list. The
+list path is `$PEEKABOO_PRIVATE_NAMES`, else `git config peekaboo.privateNames`, else
+`${XDG_CONFIG_HOME:-$HOME/.config}/peekaboo/private-names`. One name per line; blank lines and
+lines starting with `#` are ignored. Matching is case-insensitive fixed-string across ref names,
+commit and tag messages, author and committer, file names, added lines and binary blobs. Case
+folding covers ASCII letters only, so list each spelling of a name with other letters. If the
+list is missing the hook warns and passes; set
+`git config --bool peekaboo.requirePrivateNames true` to make a missing list block. Never put
+real private names in the repository, including tests.
+
+### Releasing (maintainers)
+
+1. Bump `version` in `addons/peekaboo/plugin.cfg` and commit.
+2. Tag the commit `vX.Y.Z` matching that version and push the tag. CI runs
+   `make release-check TAG=vX.Y.Z`, builds and pushes the image, and creates the GitHub release
+   with the archives, addon zip and `SHA256SUMS`.
+3. Published image tags are `X.Y.Z`, `X.Y`, `latest` and, for `main` builds, `edge` and
+   `sha-<short>`. `X.Y` and `latest` move with new releases; an out-of-order patch release
+   takes `latest`. `edge` can migrate the database irreversibly, so use it on test servers
+   only.
 
 ## AI-assisted contributions
 

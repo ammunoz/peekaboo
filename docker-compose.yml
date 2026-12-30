@@ -6,7 +6,9 @@ x-logging: &logging
   options: {max-size: "10m", max-file: "3"}
 
 x-peekaboo: &peekaboo
-  image: ${PEEKABOO_IMAGE:-peekaboo:local}
+  # Published image by default; if it is not on this machine Compose pulls it,
+  # or builds from source when the registry does not have it. Set PEEKABOO_IMAGE to pin a version or use a local build.
+  image: ${PEEKABOO_IMAGE:-ghcr.io/ammunoz/peekaboo:latest}
   build: .
   restart: unless-stopped
   cap_drop: [ALL]

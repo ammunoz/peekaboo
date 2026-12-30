@@ -36,22 +36,62 @@ the native systemd install. For integrating a game with the addon, see the
 
 ## 3. Install
 
+Copy and fill in `.env` first:
+
 ```sh
 cp .env.example .env
 # Edit .env: set TS_AUTHKEY, TAILSCALE_HOST and PEEKABOO_ADMIN.
 # For Headscale also set TAILSCALE_LOGIN_SERVER and TAILSCALE_PROTOCOL=http.
-docker compose up -d --build
 ```
 
-`docker compose up -d` starts the default profile services, including `tailscale`, so set
-`TS_AUTHKEY` first. `TAILSCALE_HOST` is the full tailnet name (for example
+Then pick one of two paths. No image is published until the first release, so until then use the
+[source build](#source-build).
+
+### Registry image
+
+```sh
+docker compose pull && docker compose up -d --force-recreate
+```
+
+The default image is `ghcr.io/ammunoz/peekaboo:latest`. Pin a version instead of `latest` in
+production by setting `PEEKABOO_IMAGE=ghcr.io/ammunoz/peekaboo:0.1.0` in `.env` (or
+`PEEKABOO_IMAGE=ghcr.io/ammunoz/peekaboo:0.1` to follow patch releases). `latest` and a
+minor tag such as `0.1` move as releases are published; a pinned version tag does not. An
+out-of-order patch release (for example `0.1.5` after `0.2.0`) takes `latest` too, so pin an
+exact version where that matters.
+
+`edge` is rebuilt from `main` and can include unreleased changes and database migrations that
+cannot be rolled back. Use `edge` on test servers only.
+
+The compose file has both `image` and `build` for Peekaboo. If the image is not on the machine,
+`docker compose up -d` pulls it, and builds from the checkout if the registry does not have it.
+Upgrade with `docker compose pull` rather than relying on `up -d` to fetch a newer image. A local
+build tagged with the registry name can stand in for the registry image until `docker compose pull`
+replaces it, so set `PEEKABOO_IMAGE=peekaboo:local` for source builds.
+
+### Source build
+
+```sh
+PEEKABOO_IMAGE=peekaboo:local docker compose up -d --build
+```
+
+Or put `PEEKABOO_IMAGE=peekaboo:local` in `.env` and run `docker compose up -d --build`. Use
+`--build` after pulling source changes. Without it, Compose uses the existing local image.
+
+Either path starts the default profile services, including `tailscale`, so set `TS_AUTHKEY`
+first. `TAILSCALE_HOST` is the full tailnet name (for example
 `peekaboo.your-tailnet.ts.net`); the compose file appends `:8443`. `TS_AUTHKEY` can be blanked
 after the first start because Tailscale state is kept in the `tailscale` volume.
 
 Check the stack with `docker compose ps`: `peekaboo` becomes healthy and `relay` runs. The
 dashboard is served at `https://<TAILSCALE_HOST>:8443` to a user-owned device on the tailnet
 (a browser on a tagged device has no user identity and gets 401). With
-`TAILSCALE_PROTOCOL=http` the address is `http://<TAILSCALE_HOST>:8443` instead.
+`TAILSCALE_PROTOCOL=http` the address is `http://<TAILSCALE_HOST>:8443` instead. Check the
+running version with:
+
+```sh
+docker compose exec peekaboo peekaboo version
+```
 
 ### Headscale
 
@@ -93,10 +133,13 @@ docker build -t peekaboo:local .
 docker save peekaboo:local | ssh vps docker load
 
 # VPS, in the repository checkout with .env filled in
-docker compose up -d
+PEEKABOO_IMAGE=peekaboo:local docker compose up -d
 ```
 
-Use `up -d` without `--build` on the VPS when using the loaded image.
+Set `PEEKABOO_IMAGE=peekaboo:local` (in `.env` or on the command line) so Compose uses the
+loaded image instead of pulling the registry image. Use `up -d` without `--build` on the VPS.
+Alternatively `docker save ghcr.io/ammunoz/peekaboo:0.1.0 | ssh vps docker load` after
+`docker pull` to transfer a released image under its registry name.
 
 The published host ports are loopback-only (`127.0.0.1:8788` for game servers, `127.0.0.1:8789`
 for telemetry). With Docker's default `userland-proxy`, host systemd games reach the agent at
@@ -250,10 +293,25 @@ docker compose stop peekaboo backup
 docker compose run --rm peekaboo restore --config /etc/peekaboo/peekaboo.toml \
   --file /var/backups/peekaboo/FILE.db.zst --yes
 docker compose up -d
-# upgrade: back up first; migrations cannot be undone
-docker compose exec peekaboo peekaboo backup --config /etc/peekaboo/peekaboo.toml
-git pull && docker compose up -d --build --force-recreate
 ```
+
+To upgrade, back up first: migrations run at startup and cannot be undone.
+
+```sh
+# registry image (default, or a pinned PEEKABOO_IMAGE version)
+docker compose exec peekaboo peekaboo backup --config /etc/peekaboo/peekaboo.toml
+docker compose pull && docker compose up -d --force-recreate
+
+# source build
+docker compose exec peekaboo peekaboo backup --config /etc/peekaboo/peekaboo.toml
+git pull && PEEKABOO_IMAGE=peekaboo:local docker compose up -d --build
+```
+
+Always run `docker compose pull` before `up -d` when upgrading the registry image; `up -d` alone
+may keep the image already on the machine. If you built from source before the default image
+changed, set `PEEKABOO_IMAGE=peekaboo:local` to keep doing so.
+Check the new version with `docker compose exec peekaboo peekaboo version`. `edge` can migrate
+the database irreversibly; use it on test servers only.
 
 Never use `restore --force` while Peekaboo is running. `docker compose down -v` deletes all data
 volumes (`data`, `backups`, `tailscale`, `caddy`); use plain `docker compose down` to keep data.
