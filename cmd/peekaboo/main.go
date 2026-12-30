@@ -4,8 +4,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 )
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -34,6 +38,8 @@ func run(args []string) int {
 		return backupCmd(ctx, args[1:], os.Stdout, os.Stderr)
 	case "restore":
 		return restoreCmd(ctx, args[1:], os.Stdout, os.Stderr, os.Stdin)
+	case "version":
+		return versionCmd(args[1:], os.Stdout, os.Stderr)
 	case "help", "-h", "--help":
 		usage(os.Stdout)
 		return 0
@@ -56,5 +62,15 @@ commands:
   doctor         check a game project's manifest, key file and service health
   backup         take a compressed, verified SQLite backup (backup verify --file PATH)
   restore        restore a backup archive (--file PATH --yes [--force])
+  version        print the version
 `)
+}
+
+func versionCmd(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: peekaboo version")
+		return 2
+	}
+	fmt.Fprintf(stdout, "peekaboo %s\n", version)
+	return 0
 }

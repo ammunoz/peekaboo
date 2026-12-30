@@ -33,7 +33,7 @@ bin/peekaboo help
 ```
 
 Expected subcommands: `serve`, `game add`, `server add`, `manifest add`, `list-servers`,
-`doctor`, `backup` and `restore`. Backups and restores are covered in
+`doctor`, `backup`, `restore` and `version`. Backups and restores are covered in
 [guides/backups.md](guides/backups.md) and [guides/upgrade.md](guides/upgrade.md).
 
 ### Try the demo

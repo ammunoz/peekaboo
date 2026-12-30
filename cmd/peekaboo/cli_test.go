@@ -222,3 +222,24 @@ func TestCLIManifestRegistersFeedbackForms(t *testing.T) {
 		t.Fatalf("forms after second version = %+v, %v", rows, err)
 	}
 }
+
+func TestCLIVersion(t *testing.T) {
+	old := version
+	version = "1.2.3-test"
+	t.Cleanup(func() { version = old })
+	var out, errBuf bytes.Buffer
+	if code := versionCmd(nil, &out, &errBuf); code != 0 {
+		t.Fatalf("version exit = %d: %s", code, errBuf.String())
+	}
+	if got, want := out.String(), "peekaboo 1.2.3-test\n"; got != want {
+		t.Fatalf("version output = %q, want %q", got, want)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := versionCmd([]string{"extra"}, &out, &errBuf); code != 2 {
+		t.Fatalf("version with args exit = %d, want 2", code)
+	}
+	if !strings.Contains(errBuf.String(), "usage: peekaboo version") {
+		t.Fatalf("version usage = %q", errBuf.String())
+	}
+}

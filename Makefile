@@ -1,7 +1,10 @@
 GO ?= $(shell command -v go || echo $(HOME)/.local/go/bin/go)
 GODOT ?= godot
 BIN := bin
-VERSION ?= $(shell git describe --tags --always --dirty)
+VERSION ?= $(shell git describe --tags --always --dirty | sed 's/^v//')
+REVISION ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo dev)
+IMAGE ?= peekaboo:test
+DOCKER ?= docker
 export PATH := $(HOME)/.local/go/bin:$(PATH)
 export GODOT
 
@@ -16,20 +19,21 @@ define require_tools
 endef
 
 .PHONY: build dist web test test-go test-godot conformance demo example-sync dev docs-check \
-	check verify shellcheck actionlint vuln secrets test-race
+	check verify shellcheck actionlint vuln secrets test-race image-test release-check
 
 build: web
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN)/peekaboo ./cmd/peekaboo
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o $(BIN)/peekaboo ./cmd/peekaboo
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN)/peekaboo-ctl ./cmd/peekaboo-ctl
 
 dist: web
 	@set -eu; \
+	rm -f dist/SHA256SUMS; \
 	for arch in amd64 arm64; do \
 		name="peekaboo-$(VERSION)-linux-$$arch"; \
 		stage="dist/$$name"; \
 		rm -rf "$$stage"; \
 		mkdir -p "$$stage/bin"; \
-		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" $(GO) build -trimpath -ldflags="-s -w" -o "$$stage/bin/peekaboo" ./cmd/peekaboo; \
+		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o "$$stage/bin/peekaboo" ./cmd/peekaboo; \
 		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" $(GO) build -trimpath -ldflags="-s -w" -o "$$stage/bin/peekaboo-ctl" ./cmd/peekaboo-ctl; \
 		for bin in "$$stage/bin/peekaboo" "$$stage/bin/peekaboo-ctl"; do \
 			if grep -aqF "$(CURDIR)" "$$bin" || grep -aqF "$(HOME)" "$$bin"; then \
@@ -42,6 +46,11 @@ dist: web
 		tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/$$name.tar.gz" "$$name"; \
 		rm -rf "$$stage"; \
 	done
+	git archive --format=zip --prefix=addons/peekaboo/ -o "dist/peekaboo-addon-$(VERSION).zip" HEAD:addons/peekaboo
+	cd dist && sha256sum \
+		"peekaboo-$(VERSION)-linux-amd64.tar.gz" \
+		"peekaboo-$(VERSION)-linux-arm64.tar.gz" \
+		"peekaboo-addon-$(VERSION).zip" > SHA256SUMS
 
 web:
 	cd web && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run typecheck && npm run build
@@ -126,3 +135,24 @@ secrets:
 	$(GITLEAKS) git --config .gitleaks.toml --redact --log-opts=--all .
 	$(GITLEAKS) git --config .gitleaks.toml --redact --pre-commit .
 	$(GITLEAKS) git --config .gitleaks.toml --redact --staged .
+
+image-test:
+	$(call require_tools,$(DOCKER))
+	@$(DOCKER) compose version >/dev/null 2>&1 || { echo "error: docker compose not found" >&2; exit 1; }
+	IMAGE="$(IMAGE)" VERSION="$(VERSION)" REVISION="$(REVISION)" DOCKER="$(DOCKER)" ./scripts/image-test.sh
+
+release-check: export TAG := $(value TAG)
+release-check:
+	@if [ -z "$$TAG" ]; then \
+		echo "error: TAG is required (for example TAG=v0.1.0)" >&2; \
+		exit 1; \
+	fi
+	@version="$$(sed -n 's/^version="\(.*\)"$$/\1/p' addons/peekaboo/plugin.cfg)"; \
+	if [ -z "$$version" ]; then \
+		echo "error: could not read version from addons/peekaboo/plugin.cfg" >&2; \
+		exit 1; \
+	fi; \
+	if [ "$$TAG" != "v$$version" ]; then \
+		echo "error: TAG $$TAG does not match addon version v$$version" >&2; \
+		exit 1; \
+	fi

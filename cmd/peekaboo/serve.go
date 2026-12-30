@@ -91,6 +91,7 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger.Info("starting", "version", version)
 
 	allDevGrantStrings := append([]string(nil), cfg.DevCfg.Grants...)
 	allDevGrantStrings = append(allDevGrantStrings, devAuth...)
