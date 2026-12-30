@@ -3,8 +3,20 @@ GODOT ?= godot
 BIN := bin
 VERSION ?= $(shell git describe --tags --always --dirty)
 export PATH := $(HOME)/.local/go/bin:$(PATH)
+export GODOT
 
-.PHONY: build dist web test test-go test-godot conformance demo example-sync dev docs-check
+GOVULNCHECK := $(GO) run golang.org/x/vuln/cmd/govulncheck@latest
+ACTIONLINT := $(GO) run github.com/rhysd/actionlint/cmd/actionlint@latest
+GITLEAKS := $(GO) run github.com/zricethezav/gitleaks/v8@latest
+
+define require_tools
+	@for tool in $(1); do \
+		command -v "$$tool" >/dev/null 2>&1 || { echo "error: $$tool not found" >&2; exit 1; }; \
+	done
+endef
+
+.PHONY: build dist web test test-go test-godot conformance demo example-sync dev docs-check \
+	check verify shellcheck actionlint vuln secrets test-race
 
 build: web
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN)/peekaboo ./cmd/peekaboo
@@ -40,10 +52,12 @@ test-go: web
 	$(GO) test ./...
 
 test-godot:
+	$(call require_tools,$(GODOT))
 	rm -rf tests/godot/addons/peekaboo
 	mkdir -p tests/godot/addons
 	cp -r addons/peekaboo tests/godot/addons/peekaboo
-	$(GODOT) --headless --path tests/godot --import >/dev/null 2>&1 || echo 'godot import returned non-zero (ignored)'
+	@log="$$(mktemp)"; $(GODOT) --headless --path tests/godot --import >"$$log" 2>&1; rc=$$?; \
+	[ $$rc -eq 0 ] || cat "$$log" >&2; rm -f "$$log"; exit $$rc
 	$(GODOT) --headless --path tests/godot -s run.gd -- --addon ../../addons/peekaboo
 
 example-sync:
@@ -52,6 +66,7 @@ example-sync:
 	cp -r addons/peekaboo examples/minimal-game/addons/peekaboo
 
 conformance: build
+	$(call require_tools,$(GODOT))
 	./scripts/conformance.sh
 
 demo: build
@@ -61,4 +76,53 @@ dev: build
 	./bin/peekaboo serve --dev --config scripts/dev.toml
 
 docs-check:
+	$(call require_tools,python3)
 	./scripts/docs-check.sh
+
+check:
+	$(call require_tools,go gofmt node npm shellcheck python3)
+	@unformatted="$$(git ls-files -z --cached --others --exclude-standard '*.go' | xargs -0 -r gofmt -l)" || exit 1; \
+	if [ -n "$$unformatted" ]; then \
+		echo "error: gofmt needed:" >&2; \
+		echo "$$unformatted" >&2; \
+		exit 1; \
+	fi
+	$(MAKE) web
+	$(GO) vet ./...
+	$(MAKE) shellcheck
+	$(MAKE) actionlint
+	$(MAKE) docs-check
+	$(GO) test ./...
+
+verify:
+	$(MAKE) check
+	$(MAKE) test-race
+	$(MAKE) test-godot
+	$(MAKE) conformance
+	$(MAKE) vuln
+	$(MAKE) secrets
+
+test-race: web
+	$(call require_tools,go gcc)
+	CGO_ENABLED=1 $(GO) test -race ./...
+
+# docs-check.sh is Python despite its name, so shellcheck cannot read it.
+shellcheck:
+	$(call require_tools,shellcheck)
+	@files="$$(find scripts deploy -type f -name '*.sh' ! -name 'docs-check.sh' | sort)"; \
+	if [ -d .githooks ]; then files="$$files $$(find .githooks -type f | sort)"; fi; \
+	shellcheck $$files
+
+actionlint:
+	$(call require_tools,go)
+	$(ACTIONLINT)
+
+vuln:
+	$(call require_tools,go)
+	$(GOVULNCHECK) ./...
+
+secrets:
+	$(call require_tools,go git)
+	$(GITLEAKS) git --config .gitleaks.toml --redact --log-opts=--all .
+	$(GITLEAKS) git --config .gitleaks.toml --redact --pre-commit .
+	$(GITLEAKS) git --config .gitleaks.toml --redact --staged .

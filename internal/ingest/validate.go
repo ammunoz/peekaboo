@@ -61,7 +61,7 @@ type validatedRecord struct {
 	Ctx      recordContext
 	Data     json.RawMessage
 	DataObj  map[string]json.RawMessage
-	Version  int // for declared game.* events
+	Version  int           // for declared game.* events
 	Feedback *feedbackData // nil for other types
 }
 

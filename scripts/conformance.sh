@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export PATH="$HOME/.local/go/bin:$PATH"
+GODOT_BIN="${GODOT:-godot}"
 
 if [ ! -x bin/peekaboo ]; then
   mkdir -p bin
@@ -119,10 +120,10 @@ mkdir -p examples/minimal-game/addons
 cp -r addons/peekaboo examples/minimal-game/addons/peekaboo
 
 # Import the Godot project headlessly so global classes and resources resolve.
-timeout 60 godot --headless --path examples/minimal-game --import >"$IMPORT_LOG" 2>&1 || true
+timeout 60 "$GODOT_BIN" --headless --path examples/minimal-game --import >"$IMPORT_LOG" 2>&1 || { cat "$IMPORT_LOG" >&2; exit 1; }
 
 echo "conformance: launching minimal-game example"
-timeout --kill-after=5 90 godot --headless --path examples/minimal-game -- \
+timeout --kill-after=5 90 "$GODOT_BIN" --headless --path examples/minimal-game -- \
   --liveops-url "ws://127.0.0.1:${AGENT_PORT}/v1/server" \
   --liveops-game-id minimal-game \
   --liveops-server-id dev \

@@ -83,7 +83,7 @@ func _collect(dir: DirAccess, base: String, out: Array[String]) -> void:
 
 func _run_file(path: String) -> void:
 	var script = load(path)
-	if script == null:
+	if script == null or not (script is Script) or not script.can_instantiate():
 		print("FAIL load %s" % path)
 		_failed += 1
 		return
@@ -92,10 +92,12 @@ func _run_file(path: String) -> void:
 		print("FAIL new %s" % path)
 		_failed += 1
 		return
+	var ran := 0
 	for m in inst.get_method_list():
 		var name: String = m["name"]
 		if not name.begins_with("test_"):
 			continue
+		ran += 1
 		if inst.has_method("before_each"):
 			inst.call("before_each")
 		var res = inst.call(name)
@@ -104,5 +106,8 @@ func _run_file(path: String) -> void:
 			_failed += 1
 		else:
 			_passed += 1
+	if ran == 0:
+		print("FAIL no tests in %s" % path)
+		_failed += 1
 	if inst.has_method("after_all"):
 		inst.call("after_all")

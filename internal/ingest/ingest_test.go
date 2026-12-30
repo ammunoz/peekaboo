@@ -774,7 +774,7 @@ func TestFeedbackClientIngest(t *testing.T) {
 	// Client identity fields and unknown fields are rejected.
 	withPlayer := e.record("feedback.submitted", map[string]any{
 		"form": "post_match", "version": 1,
-		"answers":   map[string]any{"fun": 4},
+		"answers":    map[string]any{"fun": 4},
 		"player_ref": "player-1",
 	})
 	withSubmission := e.record("feedback.submitted", map[string]any{

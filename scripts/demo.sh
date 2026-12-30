@@ -34,7 +34,6 @@ STOP_FILE="$TMP/stop"
 
 SERVER_PID=""
 EXAMPLE_LOOP_PID=""
-EXAMPLE_PID=""
 
 stop_pid() {
   local pid=$1

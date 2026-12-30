@@ -1,0 +1,19 @@
+title = "Peekaboo gitleaks config"
+
+[extend]
+useDefault = true
+
+# The auth golden fixture and the Godot tests share one dummy 32-byte key
+# (bytes 0x00..0x1f). Allow only that exact value in those three files.
+[[allowlists]]
+description = "Dummy auth test vector"
+condition = "AND"
+paths = [
+  '''^contracts/golden/auth\.json$''',
+  '''^tests/godot/tests/test_auth\.gd$''',
+  '''^tests/godot/tests/test_live_ops\.gd$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8$''',
+]
