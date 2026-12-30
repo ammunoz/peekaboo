@@ -27,6 +27,7 @@ Quick checks from a checkout:
 ```sh
 make test          # Go, web build, Godot addon tests
 make conformance   # example game against a real throwaway service
+make demo          # temporary local service with 30 days of sample data, no header extension
 make docs-check    # relative link check
 ```
 

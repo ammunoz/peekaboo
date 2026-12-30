@@ -4,7 +4,7 @@ BIN := bin
 VERSION ?= $(shell git describe --tags --always --dirty)
 export PATH := $(HOME)/.local/go/bin:$(PATH)
 
-.PHONY: build dist web test test-go test-godot conformance example-sync dev docs-check
+.PHONY: build dist web test test-go test-godot conformance demo example-sync dev docs-check
 
 build: web
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN)/peekaboo ./cmd/peekaboo
@@ -53,6 +53,9 @@ example-sync:
 
 conformance: build
 	./scripts/conformance.sh
+
+demo: build
+	./scripts/demo.sh
 
 dev: build
 	./bin/peekaboo serve --dev --config scripts/dev.toml

@@ -270,7 +270,9 @@ The admin listener enforces, on every `/api/v1` request (except `/healthz`):
    wildcard `owner` grant (`game:"*"`), which is only valid for `owner`.
 7. **Dev grants syntax** — `--dev-auth login:role` grants owner on `*`; `--dev-auth
    login:role@game` grants a role on one game. `--dev-auth` and `[dev].grants` require dev mode;
-   specifying them without `--dev`/`dev = true` exits with an error. Roles from `roles.toml` are
+   specifying them without `--dev`/`dev = true` exits with an error. For local development,
+   `--dev-login <login>` (with `--dev-auth` for the role) supplies the login for header-less
+   loopback requests; it is refused without dev mode. Roles from `roles.toml` are
    loaded once at startup — restart after editing. Default is deny.
 
 Useful checks:

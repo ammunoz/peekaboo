@@ -629,7 +629,9 @@ deny, pass dev grants either on the command line or in the config:
 ```
 
 `--dev-auth login:role` grants `owner` on `*`; `login:role@game` grants a role
-on one game. In config, `[dev] grants = ["admin@example.com:owner"]` enables
+on one game. `--dev-login <login>` is a local-only convenience: it uses that login for header-less
+loopback requests, while `--dev-auth` still supplies the role. It requires dev mode and a loopback
+admin listener. In config, `[dev] grants = ["admin@example.com:owner"]` enables
 dev mode with grants (the `dev = true` scalar and `[dev]` table cannot both
 appear in one TOML document). `scripts/dev.toml` is not a production config
 and must never be installed as `/etc/peekaboo/peekaboo.toml`.

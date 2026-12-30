@@ -90,6 +90,13 @@ Open the admin UI at `http://127.0.0.1:8787` with a dev identity (for example a
 browser extension that sends `Tailscale-User-Login: dev`, or use the API with
 `-H "Tailscale-User-Login: dev"`).
 
+## Full local demo
+
+The project's `--demo` flag only makes `LiveOps` calls inert and runs the simulation. For a full
+local Peekaboo service with 30 days of seeded sample data, this project running against it with
+bots, and a browser-ready dev login, run `make demo` from the repo root. It needs `godot` on `PATH`
+for Live rooms and the running example; Ctrl-C stops and cleans up.
+
 ## Conformance
 
 `make conformance` at the repo root starts the service with a temp database

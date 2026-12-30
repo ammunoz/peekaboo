@@ -36,6 +36,22 @@ Expected subcommands: `serve`, `game add`, `server add`, `manifest add`, `list-s
 `doctor`, `backup` and `restore`. Backups and restores are covered in
 [guides/backups.md](guides/backups.md) and [guides/upgrade.md](guides/upgrade.md).
 
+### Try the demo
+
+For a quick look around without registering anything or installing a browser extension:
+
+```sh
+make demo
+```
+
+`make demo` starts a temporary local service on ports `8797` (admin), `8798` (agent) and `8799`
+(ingest), with a fresh database seeded with ~30 days of sample data. Requests use the dev login
+`demo` automatically (no `Tailscale-User-Login` header extension needed), so open
+`http://127.0.0.1:8797/` in a browser. If `godot` is on `PATH`, the example game also runs and
+restarts so Live rooms stay populated; without Godot, Live rooms will be empty. Press Ctrl-C to
+stop and clean up all processes and the temporary directory. This uses `serve --dev-login`, which
+is for local development only.
+
 ## 2. Register the example game
 
 The example's manifest is `examples/minimal-game/peekaboo.json` (game id `minimal-game`).
@@ -117,6 +133,9 @@ Practical options in dev:
    `http://127.0.0.1:8787`. The app reads `/api/v1/me` and uses the CSRF token it returns.
 2. **curl**: pass the header yourself (below). This verifies the API and therefore everything the
    screens display.
+3. **Dev login**: pass `serve --dev-login dev` alongside `--dev-auth dev:owner` to use `dev` for
+   header-less loopback requests. This is a local development convenience; `--dev-auth` still
+   supplies the role. See [reference/api-http.md](reference/api-http.md).
 
 Do not expose the dev listener beyond loopback, and never enable Tailscale Funnel in production.
 
