@@ -54,7 +54,8 @@ A note on the manifest: it is declarative, not code. See
 ### Guides
 - [guides/commands.md](guides/commands.md) — registering command handlers, standard commands, roles, retries, `unconfirmed`.
 - [guides/client-telemetry-and-privacy.md](guides/client-telemetry-and-privacy.md) — client diagnostics and analytics, consent modes, queue limits, forget-this-device, CORS/Web.
-- [guides/deployment.md](guides/deployment.md) — VPS install (systemd, Tailscale Serve, nftables, Caddy), roles, adapters, backups, resource budget.
+- [guides/deployment.md](guides/deployment.md) — native VPS install (systemd, Tailscale Serve, nftables, Caddy), roles, adapters, clean game-server stops, backups, resource budget.
+- [guides/docker.md](guides/docker.md) — Docker Compose deployment for Peekaboo and/or game servers: settings, game registration, telemetry, backups, upgrades, security and troubleshooting.
 - [guides/backups.md](guides/backups.md) — `peekaboo backup`, `backup verify`, `restore`, the daily systemd timer, what is and is not backed up, off-box copies and the restore drill.
 - [guides/troubleshooting.md](guides/troubleshooting.md) — symptom → check playbook for the service, the addon, the dashboard and telemetry.
 - [guides/upgrade.md](guides/upgrade.md) — compatibility windows, upgrade order, snapshots, rolling manifest changes, rollback limits.

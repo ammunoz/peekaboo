@@ -53,15 +53,18 @@ type Config struct {
 	Store         *store.Store
 	Hub           *hub.Hub
 	TailscaleHost string
-	Dev           bool
-	Grants        config.Grants
-	UI            fs.FS
-	Now           func() time.Time
-	Heartbeat     time.Duration
-	SampleEvery   time.Duration
-	Logger        *slog.Logger
-	Commands      *commands.Manager
-	Ops           *ops.Manager
+	// TailscaleProtocol is "https" (the default when empty) or "http";
+	// any value other than "http" uses HTTPS.
+	TailscaleProtocol string
+	Dev               bool
+	Grants            config.Grants
+	UI                fs.FS
+	Now               func() time.Time
+	Heartbeat         time.Duration
+	SampleEvery       time.Duration
+	Logger            *slog.Logger
+	Commands          *commands.Manager
+	Ops               *ops.Manager
 }
 
 type principal struct {
@@ -81,6 +84,7 @@ type Server struct {
 	st          *store.Store
 	hub         *hub.Hub
 	tailscale   string
+	scheme      string
 	dev         bool
 	grants      config.Grants
 	ui          fs.FS
@@ -124,11 +128,16 @@ func New(cfg Config) *Server {
 	if _, err := rand.Read(secret); err != nil {
 		panic("admin: crypto/rand failed: " + err.Error())
 	}
+	scheme := strings.ToLower(strings.TrimSpace(cfg.TailscaleProtocol))
+	if scheme != config.TailscaleProtocolHTTP {
+		scheme = config.TailscaleProtocolHTTPS
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		st:          cfg.Store,
 		hub:         cfg.Hub,
 		tailscale:   strings.TrimSpace(cfg.TailscaleHost),
+		scheme:      scheme,
 		dev:         cfg.Dev,
 		grants:      cfg.Grants,
 		ui:          cfg.UI,
@@ -438,7 +447,7 @@ func (s *Server) originAllowed(origin, reqHost string) bool {
 	if s.tailscale == "" {
 		return false
 	}
-	return lo == "https://"+strings.ToLower(s.tailscale)
+	return lo == s.scheme+"://"+strings.ToLower(s.tailscale)
 }
 
 // --- context / response helpers ---

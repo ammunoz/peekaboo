@@ -29,6 +29,25 @@ web_origins = ["https://game.example"]
 	}
 }
 
+func TestConfigContainerizedGame(t *testing.T) {
+	cfg, err := Parse([]byte(`
+dev = true
+[games.my-game]
+containerized = true
+[games.other-game]
+web_origins = ["https://game.example"]
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !cfg.Games["my-game"].Containerized {
+		t.Fatal("containerized = true was not parsed")
+	}
+	if cfg.Games["other-game"].Containerized {
+		t.Fatal("absent containerized should default to false")
+	}
+}
+
 func TestConfigValidationRejectsBadGameID(t *testing.T) {
 	_, err := Parse([]byte(`
 dev = true
@@ -43,6 +62,38 @@ web_origins = []
 func TestConfigRequiresTailscaleHostOutsideDev(t *testing.T) {
 	if _, err := Parse([]byte(`dev = false`)); err == nil {
 		t.Fatal("expected error without tailscale_host")
+	}
+}
+
+func TestConfigTailscaleProtocol(t *testing.T) {
+	cfg, err := Parse([]byte(`
+tailscale_host = "vps.example.ts.net:8443"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TailscaleProtocol != TailscaleProtocolHTTPS {
+		t.Fatalf("default protocol = %q, want %q", cfg.TailscaleProtocol, TailscaleProtocolHTTPS)
+	}
+
+	cfg, err = Parse([]byte(`
+tailscale_host = "vps.headscale.example:8443"
+tailscale_protocol = "http"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TailscaleProtocol != TailscaleProtocolHTTP {
+		t.Fatalf("protocol = %q, want %q", cfg.TailscaleProtocol, TailscaleProtocolHTTP)
+	}
+
+	for _, value := range []string{"ftp", "HTTPS", ""} {
+		if _, err := Parse([]byte(`
+tailscale_host = "vps.example.ts.net:8443"
+tailscale_protocol = "` + value + `"
+`)); err == nil || !strings.Contains(err.Error(), "tailscale_protocol") {
+			t.Fatalf("tailscale_protocol %q: got %v, want validation error", value, err)
+		}
 	}
 }
 

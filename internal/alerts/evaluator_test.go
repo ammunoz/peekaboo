@@ -281,6 +281,57 @@ func TestEvaluatorStateMachineAndHysteresis(t *testing.T) {
 	}
 }
 
+func TestEvaluatorContainerizedServerDown(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	start := time.Unix(1700000000, 0).UTC()
+	clock := newFakeClock(start)
+	h := hub.New(hub.WithStore(st), hub.WithClock(clock.Now),
+		hub.WithProcessChecker(func(pid int, pidStart int64) (bool, bool) { return true, true }),
+		hub.WithContainerizedGames(func(gameID string) bool { return gameID == "game-a" }))
+	if err := st.CreateServer(ctx, &store.Server{GameID: "game-a", ServerID: "prod", Kind: "dedicated", CreatedAt: start.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := st.ListAlertRules(ctx, "game-a", "prod")
+	for _, r := range rules {
+		r.Enabled = r.Kind == store.AlertServerDown
+		if r.Kind == store.AlertServerDown {
+			r.ForS = 0
+			r.HoldS = 0
+		}
+		if err := st.UpdateAlertRule(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ev := New(Config{Store: st, Hub: h, Now: clock.Now})
+
+	h.Connect("game-a", "prod", "run1", "dedicated")
+	h.SetInstance("game-a", "prod", "inst1", 1, 0)
+	h.SetDeclared("game-a", "prod", "h", "h", nil)
+	h.Heartbeat("game-a", "prod", 1)
+	if err := ev.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Disconnect("game-a", "prod", true, ""); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(29 * time.Second)
+	if err := ev.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := st.ListAlerts(ctx, "game-a", "", ""); len(list) != 0 {
+		t.Fatalf("alerts at 29s = %+v, want none", list)
+	}
+	clock.Advance(2 * time.Second)
+	if err := ev.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := st.ListAlerts(ctx, "game-a", "", "")
+	if len(list) != 1 || list[0].Kind != store.AlertServerDown || list[0].State != store.AlertFiring || list[0].FiredAt == nil {
+		t.Fatalf("alerts at 31s = %+v, want firing server_down", list)
+	}
+}
+
 func TestClientNeverGetsLivenessAlertsAndCrashRate(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

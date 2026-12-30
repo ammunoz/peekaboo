@@ -23,7 +23,8 @@ Missing identity → `401 {"error":"unauthorized"}`. Non-loopback peer, funnel h
 
 Mutations (`POST`, `PUT`, `DELETE`, `PATCH`) must send:
 
-- `Origin: https://<tailscale_host>` (exact; in dev mode `http://<request Host>` or
+- `Origin: <scheme>://<tailscale_host>` (exact, where `<scheme>` is `https` by default or
+  `http` when `tailscale_protocol = "http"`; in dev mode `http://<request Host>` or
   `https://<request Host>` is accepted).
 - `X-Peekaboo-CSRF: <csrf token from /me>`.
 
@@ -65,6 +66,11 @@ for `operator` and `owner` on that game. The UI renders screens from this list o
 Only games the user has a grant for are listed. `capabilities` comes from the game's current
 manifest (may be `[]`). `health` is one of `starting`, `ok`, `degraded`, `unresponsive`,
 `link_down`, `down`, `unknown`.
+
+Health for a game with `containerized = true` under `[games.<id>]` in the config does not check a
+PID through `/proc`: after a disconnect its servers report `link_down` for 30 s and then `down`
+(a reconnect resets to `ok`). Other dedicated servers use PID liveness (`link_down` while the
+process is alive, `down` when it is dead); `client` servers are `unknown` when disconnected.
 
 ### GET /api/v1/games/{g}/overview
 
@@ -593,7 +599,9 @@ Error group object:
 Alerts are always available (no capability gate). Servers get default rules seeded when created or
 first seen: a `dedicated` server gets `server_down`, `server_hung`, `crash_loop`, `slow_frames`,
 `memory`, `error_spike`, `ingest_silent`; a `client` server gets only `error_spike` and `crash_loop`
-(crash-rate based) — liveness kinds never apply to clients. The evaluator runs every 10 s with the
+(crash-rate based) — liveness kinds never apply to clients. For games with `containerized = true`,
+`server_down` can only breach after the 30 s `link_down` window, because health becomes `down` 30 s
+after disconnect. The evaluator runs every 10 s with the
 state machine `pending` → `firing` after `for_s` → `acknowledged` (by a moderator) and resolves on
 clear after `hold_s` hysteresis. Transitions are recorded in `alert_transitions` and published as
 SSE topic `alert`.

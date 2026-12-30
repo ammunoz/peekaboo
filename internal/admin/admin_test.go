@@ -112,17 +112,23 @@ func seed(t *testing.T) (*store.Store, *hub.Hub, string) {
 
 func newHarness(t *testing.T, grants config.Grants, dev bool, st *store.Store, h *hub.Hub) *harness {
 	t.Helper()
+	return newHarnessProto(t, grants, dev, st, h, "")
+}
+
+func newHarnessProto(t *testing.T, grants config.Grants, dev bool, st *store.Store, h *hub.Hub, protocol string) *harness {
+	t.Helper()
 	if st == nil {
 		st, h, _ = seed(t)
 	}
 	srv := admin.New(admin.Config{
-		Store:         st,
-		Hub:           h,
-		TailscaleHost: tsHost,
-		Dev:           dev,
-		Grants:        grants,
-		UI:            web.FS(),
-		Heartbeat:     30 * time.Millisecond,
+		Store:             st,
+		Hub:               h,
+		TailscaleHost:     tsHost,
+		TailscaleProtocol: protocol,
+		Dev:               dev,
+		Grants:            grants,
+		UI:                web.FS(),
+		Heartbeat:         30 * time.Millisecond,
 	})
 	t.Cleanup(srv.Close)
 	hs := &harness{t: t, st: st, hub: h, srv: srv, now: time.Now(), grants: grants, dev: dev}
@@ -183,6 +189,15 @@ func decodeJSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 		t.Fatalf("decode response %q: %v", rec.Body.String(), err)
 	}
 	return out
+}
+
+func responseCookie(rec *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
 }
 
 func (h *harness) csrf(login string) string {
@@ -289,6 +304,80 @@ func seedError(t *testing.T, st *store.Store, gameID string, now int64) (string,
 		}
 	}
 	return groupID, "fp-1"
+}
+
+func TestTailscaleProtocolHTTP(t *testing.T) {
+	st, h, _ := seed(t)
+	now := time.Now().UnixMilli()
+	groupID, _ := seedError(t, st, gameA, now)
+	hs := newHarnessProto(t, config.Grants{{Login: "mod", Game: gameA, Role: config.RoleModerator}}, false, st, h, config.TailscaleProtocolHTTP)
+
+	rec := hs.request("GET", "/api/v1/me", reqOpts{login: "mod"})
+	if rec.Code != 200 {
+		t.Fatalf("GET /me = %d %s", rec.Code, rec.Body.String())
+	}
+	cookie := responseCookie(rec, admin.CookieName)
+	if cookie == nil {
+		t.Fatal("GET /me did not set a session cookie")
+	}
+	if cookie.Secure {
+		t.Fatal("http protocol set Secure on the session cookie")
+	}
+	csrf := decodeJSON(t, rec)["csrf"].(string)
+
+	path := "/api/v1/games/" + gameA + "/errors/" + groupID + "/status"
+	body := `{"status":"resolved"}`
+	// The https origin is refused in HTTP mode.
+	rec = hs.request("POST", path, reqOpts{login: "mod", body: body, headers: map[string]string{
+		"Origin": "https://" + tsHost, admin.HeaderCSRF: csrf,
+	}})
+	if rec.Code != 403 {
+		t.Fatalf("https origin in http mode = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	// The matching http origin is accepted.
+	rec = hs.request("POST", path, reqOpts{login: "mod", body: body, headers: map[string]string{
+		"Origin": "http://" + tsHost, admin.HeaderCSRF: csrf,
+	}})
+	if rec.Code != 200 {
+		t.Fatalf("http origin in http mode = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTailscaleProtocolHTTPSDefault(t *testing.T) {
+	st, h, _ := seed(t)
+	now := time.Now().UnixMilli()
+	groupID, _ := seedError(t, st, gameA, now)
+	hs := newHarness(t, config.Grants{{Login: "mod", Game: gameA, Role: config.RoleModerator}}, false, st, h)
+
+	rec := hs.request("GET", "/api/v1/me", reqOpts{login: "mod"})
+	if rec.Code != 200 {
+		t.Fatalf("GET /me = %d %s", rec.Code, rec.Body.String())
+	}
+	cookie := responseCookie(rec, admin.CookieName)
+	if cookie == nil {
+		t.Fatal("GET /me did not set a session cookie")
+	}
+	if !cookie.Secure {
+		t.Fatal("https protocol did not set Secure on the session cookie")
+	}
+	csrf := decodeJSON(t, rec)["csrf"].(string)
+
+	path := "/api/v1/games/" + gameA + "/errors/" + groupID + "/status"
+	body := `{"status":"resolved"}`
+	// The http origin is refused in HTTPS mode.
+	rec = hs.request("POST", path, reqOpts{login: "mod", body: body, headers: map[string]string{
+		"Origin": "http://" + tsHost, admin.HeaderCSRF: csrf,
+	}})
+	if rec.Code != 403 {
+		t.Fatalf("http origin in https mode = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	// The matching https origin is accepted.
+	rec = hs.request("POST", path, reqOpts{login: "mod", body: body, headers: map[string]string{
+		"Origin": "https://" + tsHost, admin.HeaderCSRF: csrf,
+	}})
+	if rec.Code != 200 {
+		t.Fatalf("https origin in https mode = %d %s, want 200", rec.Code, rec.Body.String())
+	}
 }
 
 func TestCSRFAndOriginOnPost(t *testing.T) {

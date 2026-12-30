@@ -6,9 +6,12 @@
 # Tailscale-User-Login. Loopback output from non-root uids to tcp/8787 is
 # rejected; root (tailscaled / tailscale serve) is allowed.
 #
-# Load with: nft -f /etc/nftables.d/peekaboo.nft
-# Persist by including it from /etc/nftables.conf:
-#   include "/etc/nftables.d/*.nft"
+# Loaded at boot and after nftables reloads by peekaboo-firewall.service.
+# The add/delete lines make a reload one transaction: a bad file leaves the
+# existing table in place.
+
+add table inet peekaboo
+delete table inet peekaboo
 
 table inet peekaboo {
 	chain out {

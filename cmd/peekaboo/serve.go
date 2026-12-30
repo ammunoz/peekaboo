@@ -137,7 +137,12 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 		logger.Error("backfill alert rules", "err", err.Error())
 	}
 
-	h := hub.New(hub.WithStore(st))
+	h := hub.New(
+		hub.WithStore(st),
+		hub.WithContainerizedGames(func(gameID string) bool {
+			return cfg.Games[gameID].Containerized
+		}),
+	)
 	var cmdMgr *commands.Manager
 	agentSrv := agentws.New(agentws.Config{
 		Store: st,
@@ -203,14 +208,15 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 		AdaptersDir: *adaptersDir,
 	})
 	adminOpts := admin.Config{
-		Store:         st,
-		Hub:           h,
-		TailscaleHost: cfg.TailscaleHost,
-		Dev:           cfg.Dev,
-		Grants:        grants,
-		Logger:        logger,
-		Commands:      cmdMgr,
-		Ops:           opsMgr,
+		Store:             st,
+		Hub:               h,
+		TailscaleHost:     cfg.TailscaleHost,
+		TailscaleProtocol: cfg.TailscaleProtocol,
+		Dev:               cfg.Dev,
+		Grants:            grants,
+		Logger:            logger,
+		Commands:          cmdMgr,
+		Ops:               opsMgr,
 	}
 	if !*noUI {
 		adminOpts.UI = web.FS()

@@ -64,16 +64,17 @@ fi
 
 # Stop and disable units (ignore units that were never installed).
 if [ "$DRY_RUN" -eq 1 ]; then
-	printf '+ systemctl disable --now peekaboo.service peekaboo-backup.timer peekaboo-ctl.socket\n'
+	printf '+ systemctl disable --now peekaboo.service peekaboo-firewall.service peekaboo-backup.timer peekaboo-ctl.socket\n'
 	printf '+ systemctl stop peekaboo-ctl@main.service\n'
 else
-	systemctl disable --now peekaboo.service peekaboo-backup.timer peekaboo-ctl.socket 2>/dev/null || true
+	systemctl disable --now peekaboo.service peekaboo-firewall.service peekaboo-backup.timer peekaboo-ctl.socket 2>/dev/null || true
 	systemctl stop 'peekaboo-ctl@main.service' 2>/dev/null || true
 fi
 
 # Files installed by deploy/install.sh.
 for f in \
 	"${UNIT_DIR}/peekaboo.service" \
+	"${UNIT_DIR}/peekaboo-firewall.service" \
 	"${UNIT_DIR}/peekaboo-ctl.socket" \
 	"${UNIT_DIR}/peekaboo-ctl@.service" \
 	"${UNIT_DIR}/peekaboo-backup.service" \

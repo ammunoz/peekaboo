@@ -4,7 +4,8 @@ Get the Peekaboo service running locally, run the example game against it, see d
 dashboard screen, then run the end-to-end conformance check and `doctor`.
 
 Everything here uses loopback addresses and dev mode only. For a production VPS see
-[guides/deployment.md](guides/deployment.md).
+[guides/deployment.md](guides/deployment.md); for a Docker Compose deployment see
+[guides/docker.md](guides/docker.md).
 
 ## 0. Prerequisites
 

@@ -25,6 +25,13 @@ never overwritten.
 Client servers only ever get `error_spike` and `crash_loop`. Liveness kinds are not seeded for
 clients and the evaluator refuses to fire them for a `client` server even if a row exists.
 
+`server_down` is driven by server health. For a game with `containerized = true` under
+`[games.<id>]` in the Peekaboo config, the game server's PID cannot be checked through `/proc`:
+after a disconnect its servers report `link_down` for 30 s and then `down`, so `server_down` cannot
+breach until 30 s after the disconnect (plus `for_s` and the 10 s evaluator tick). A reconnect
+resets health to `ok`; a network fault longer than 30 s looks like a crash. For planned restarts,
+consider `for_s: 30` on `server_down`.
+
 Rules are editable through the admin API by `operator` or `owner` (audited as
 `alert_rule.update`); params are validated per kind. `for_s` and `hold_s` are seconds in
 `0..604800`.

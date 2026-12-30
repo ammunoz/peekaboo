@@ -19,6 +19,12 @@ const DefaultRolesFile = "/etc/peekaboo/roles.toml"
 
 var gameIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 
+// Tailscale Serve transports for the dashboard.
+const (
+	TailscaleProtocolHTTPS = "https"
+	TailscaleProtocolHTTP  = "http"
+)
+
 // ValidGameID reports whether id is a valid game_id.
 func ValidGameID(id string) bool {
 	return gameIDPattern.MatchString(id)
@@ -26,15 +32,16 @@ func ValidGameID(id string) bool {
 
 // Config is peekaboo.toml.
 type Config struct {
-	Dev           bool            `toml:"dev"`
-	TailscaleHost string          `toml:"tailscale_host"`
-	RolesFile     string          `toml:"roles_file"`
-	Listen        Listen          `toml:"listen"`
-	DB            DB              `toml:"db"`
-	Retention     Retention       `toml:"retention"`
-	Backup        Backup          `toml:"backup"`
-	Games         map[string]Game `toml:"games"`
-	DevCfg        DevConfig       `toml:"dev_grants"`
+	Dev               bool            `toml:"dev"`
+	TailscaleHost     string          `toml:"tailscale_host"`
+	TailscaleProtocol string          `toml:"tailscale_protocol"`
+	RolesFile         string          `toml:"roles_file"`
+	Listen            Listen          `toml:"listen"`
+	DB                DB              `toml:"db"`
+	Retention         Retention       `toml:"retention"`
+	Backup            Backup          `toml:"backup"`
+	Games             map[string]Game `toml:"games"`
+	DevCfg            DevConfig       `toml:"dev_grants"`
 }
 
 // Listen holds the three loopback listener addresses.
@@ -63,6 +70,9 @@ type Backup struct {
 // Game holds per-game settings.
 type Game struct {
 	WebOrigins []string `toml:"web_origins"`
+	// Containerized marks games whose servers run in another PID namespace, so
+	// the reported PID cannot be checked through /proc.
+	Containerized bool `toml:"containerized"`
 }
 
 // DevConfig holds development-only settings.
@@ -80,9 +90,10 @@ func Default() Config {
 			Agent:  "127.0.0.1:8788",
 			Ingest: "127.0.0.1:8789",
 		},
-		RolesFile: DefaultRolesFile,
-		DB:        DB{Path: "/var/lib/peekaboo/peekaboo.db"},
-		Retention: Retention{RawDays: 90},
+		TailscaleProtocol: TailscaleProtocolHTTPS,
+		RolesFile:         DefaultRolesFile,
+		DB:                DB{Path: "/var/lib/peekaboo/peekaboo.db"},
+		Retention:         Retention{RawDays: 90},
 		Backup: Backup{
 			Dir:       "/var/backups/peekaboo",
 			KeepDaily: 14,
@@ -203,6 +214,9 @@ func (c *Config) Validate() error {
 		if err := validateHost(c.TailscaleHost); err != nil {
 			return fmt.Errorf("config: tailscale_host: %w", err)
 		}
+	}
+	if c.TailscaleProtocol != TailscaleProtocolHTTPS && c.TailscaleProtocol != TailscaleProtocolHTTP {
+		return fmt.Errorf("config: tailscale_protocol: must be %q or %q", TailscaleProtocolHTTPS, TailscaleProtocolHTTP)
 	}
 	for id, g := range c.Games {
 		if !ValidGameID(id) {

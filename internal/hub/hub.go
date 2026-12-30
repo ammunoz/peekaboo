@@ -32,9 +32,10 @@ const (
 
 // Heartbeat thresholds.
 const (
-	HeartbeatIntervalMS = 1000
-	DegradedAfterMS     = 3000
-	UnresponsiveAfterMS = 7000
+	HeartbeatIntervalMS  = 1000
+	DegradedAfterMS      = 3000
+	UnresponsiveAfterMS  = 7000
+	ContainerDownAfterMS = 30000
 )
 
 // Key identifies one server process slot.
@@ -128,13 +129,23 @@ func WithProcessChecker(fn ProcessChecker) Option {
 	}
 }
 
+// WithContainerizedGames marks games whose PIDs cannot be checked via /proc.
+func WithContainerizedGames(fn func(gameID string) bool) Option {
+	return func(h *Hub) {
+		if fn != nil {
+			h.containerized = fn
+		}
+	}
+}
+
 // Hub is the concurrency-safe live-state registry.
 type Hub struct {
-	mu      sync.RWMutex
-	now     func() time.Time
-	servers map[Key]*State
-	store   *store.Store
-	alive   ProcessChecker
+	mu            sync.RWMutex
+	now           func() time.Time
+	servers       map[Key]*State
+	store         *store.Store
+	alive         ProcessChecker
+	containerized func(gameID string) bool
 
 	hooksMu sync.RWMutex
 	hooks   map[int]func(Event)
@@ -570,6 +581,15 @@ func (h *Hub) HealthOf(s State) string {
 	// Socket is closed.
 	if s.Kind == "client" {
 		return HealthUnknown
+	}
+	if h.containerized != nil && h.containerized(s.GameID) {
+		if s.DisconnectedAt == 0 {
+			return HealthUnknown
+		}
+		if now-s.DisconnectedAt <= ContainerDownAfterMS {
+			return HealthLinkDown
+		}
+		return HealthDown
 	}
 	if s.PID <= 0 {
 		return HealthUnknown

@@ -16,6 +16,7 @@ of replacing `peekaboo`.
 This page covers compatibility rules, the safe upgrade sequence, rolling manifest changes and what
 rollback can and cannot undo. Installation layout and first-time setup are in
 [deployment.md](deployment.md); snapshot commands in detail are in [backups.md](backups.md).
+Docker Compose backup, restore and upgrade commands are in [docker.md](docker.md#9-backup-restore-and-upgrade).
 
 ---
 
@@ -52,7 +53,7 @@ scoring definitions; old manifests and old activity versions stay queryable. A m
 never requires a service restart or database migration.
 
 **Roles and configuration are read at startup.** `roles.toml`, grants, `[games].web_origins`,
-`tailscale_host`, listeners and helper socket path take effect only after restarting
+`tailscale_host`, `tailscale_protocol`, listeners and helper socket path take effect only after restarting
 `peekaboo.service`. New optional config keys normally have defaults, but check
 `deploy/peekaboo.toml.example` and `internal/config` when a release notes a new required key.
 

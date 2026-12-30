@@ -1,7 +1,10 @@
 # Backups and restore
 
 Peekaboo includes `backup` and `restore` subcommands used by the systemd timer
-(`deploy/systemd/peekaboo-backup.timer` → `peekaboo-backup.service`).
+(`deploy/systemd/peekaboo-backup.timer` → `peekaboo-backup.service`). For the
+Docker Compose volume equivalents (`docker compose cp`, `restore` via
+`docker compose run`, hourly backup container), see
+[docker.md](docker.md#9-backup-restore-and-upgrade).
 
 ## Daily backup
 

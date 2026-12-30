@@ -1,0 +1,15 @@
+[Unit]
+Description=Peekaboo admin port guard
+After=ufw.service nftables.service
+Before=peekaboo.service
+# Restarting nftables.service can flush every table; this reloads ours.
+PartOf=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/peekaboo.nft
+# Deliberately no ExecStop: stopping this unit must not open the port.
+
+[Install]
+WantedBy=multi-user.target

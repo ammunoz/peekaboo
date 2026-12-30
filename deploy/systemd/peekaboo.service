@@ -1,6 +1,8 @@
 [Unit]
 Description=Peekaboo LiveOps dashboard
 After=network.target
+Requires=peekaboo-firewall.service
+After=peekaboo-firewall.service
 # Deliberately no After=/Requires=/Wants= on any game server unit.
 # Peekaboo observes games over loopback and never manages their units.
 

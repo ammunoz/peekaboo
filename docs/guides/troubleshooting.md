@@ -2,7 +2,8 @@
 
 A symptom → check playbook. Commands assume the repo root for local dev and the installed paths
 for production (`/opt/peekaboo/bin/peekaboo`, `/etc/peekaboo/peekaboo.toml`,
-`/var/lib/peekaboo/peekaboo.db`). See [deployment.md](deployment.md) for the production layout and
+`/var/lib/peekaboo/peekaboo.db`). See [deployment.md](deployment.md) for the native production
+layout, [docker.md](docker.md) for Docker Compose, and
 [reference/api-http.md](../reference/api-http.md) for exact endpoint shapes.
 
 Where to look first:
@@ -53,9 +54,14 @@ manifest. Check in this order:
    `starting` before declarations, then `ok` while heartbeats (about every 1 s) arrive. Health is
    derived from heartbeat age: `ok` ≤ 3 s, `degraded` ≤ 7 s, `unresponsive` > 7 s. When the socket
    closes, a server whose process is still alive (PID known from `hello`) is `link_down`; a dead
-   process is `down`; `client`-kind and never-seen servers are `unknown`. The Hub is in-memory:
-   restarting the Peekaboo service forgets live rooms/health until servers reconnect (stored
-   runs/events/errors remain).
+   process is `down`; `client`-kind and never-seen servers are `unknown`. A game with
+   `containerized = true` under `[games.<id>]` has no usable PID from `/proc`: after a disconnect
+   its servers are `link_down` for 30 s and then `down` (a reconnect resets to `ok`). That 30 s
+   rule covers Docker-hosted game servers, so a network fault longer than 30 s also looks like a
+   crash. The Hub is in-memory: restarting the Peekaboo service forgets live rooms/health until
+   servers reconnect (stored runs/events/errors remain). Known gap: after a Peekaboo restart, a
+   server that never reconnects stays `unknown`, so `server_down` never fires for it and an open
+   alert resolves.
 7. **Is it served by a different database/config?** The CLI `--config` must point at the same
    TOML (or `--db` at the same file) the running service used. `scripts/dev.toml` uses
    `/tmp/peekaboo-dev/peekaboo-dev.db`; production uses `/var/lib/peekaboo/peekaboo.db`.
@@ -232,7 +238,11 @@ The admin listener enforces, on every `/api/v1` request (except `/healthz`):
 1. **Loopback peer** — non-loopback peer → `403 forbidden`. In production nftables also blocks
    non-root local processes from reaching `127.0.0.1:8787`; Tailscale Serve (uid 0) is the only
    intended client. A reverse proxy that changes the peer address or does not run as root will
-   fail.
+   fail. The guard is loaded by `peekaboo-firewall.service`; if the service will not start,
+   check `systemctl status peekaboo-firewall.service` and
+   `journalctl -u peekaboo-firewall.service` (fix with
+   `sudo systemctl restart peekaboo-firewall.service`; `start` is a no-op while active). Never
+   enable `nftables.service` to persist the guard.
 2. **No `Tailscale-Funnel-Request` header** → any value → `403 forbidden`. Never enable Funnel.
 3. **`Tailscale-User-Login: <login>` present** → missing/empty → `401 unauthorized`.
    - In production, Tailscale Serve adds this only for **user-owned devices**. Tagged devices
@@ -245,7 +255,8 @@ The admin listener enforces, on every `/api/v1` request (except `/healthz`):
    no scheme/path). Wrong or missing → `403 forbidden`. In dev, any loopback host is allowed.
    If you change `tailscale_host` or Tailscale Serve's port, update `peekaboo.toml` and restart.
 5. **Mutations need CSRF + Origin** — POST/PUT/PATCH/DELETE without `Origin` equal to the
-   expected origin (production `https://<tailscale_host>`, dev `http://<request Host>` or
+   expected origin (production `<scheme>://<tailscale_host>`, where `<scheme>` is `https` by
+   default or `http` when `tailscale_protocol = "http"`; dev `http://<request Host>` or
    `https://<request Host>`) → `403 forbidden` (reason `origin`); missing/mismatched
    `X-Peekaboo-CSRF` (compare with `csrf` from `GET /api/v1/me`) → `403 forbidden` (reason
    `token`). Cookies are not accepted as authentication; the `pb_session` cookie set by `/me`
@@ -397,6 +408,12 @@ Client queue behaviour worth knowing when data is missing:
   newer binary. See [upgrade.md](upgrade.md).
 - **Service restarts drop live state**: the Hub is in-memory; rooms/health vanish until servers
   reconnect (the addon reconnects with backoff 1–30 s). Stored data is unaffected.
+  Known gap: after a Peekaboo restart, a server that never reconnects stays `unknown`, so
+  `server_down` never fires for it and an open alert resolves. Check the game server's own logs
+  and reconnect it; do not rely on `server_down` for a server that disappeared during a restart.
+- **A host systemd game's crash detection breaks inside Docker**: if `/proc` is mounted with
+  `hidepid=2`, a Dockerized Peekaboo cannot see host PIDs. See
+  [docker.md](docker.md#11-troubleshooting).
 
 ## 10. Logs, diagnostics and quick checks
 
@@ -421,6 +438,7 @@ print(LiveOps.status())   # configured, state, last_error, noops, queued, droppe
 
 # nftables guard / Tailscale
 sudo nft list table inet peekaboo
+systemctl status peekaboo-firewall.service
 tailscale serve status
 ```
 

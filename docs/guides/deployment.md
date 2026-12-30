@@ -6,6 +6,9 @@ restart/rollback/hold actions. Admins reach the dashboard through Tailscale
 Serve; game servers talk to it over loopback; players' clients send telemetry
 through `POST /telemetry` on Caddy.
 
+For a Docker Compose deployment (with Peekaboo and/or game servers in containers),
+see [docker.md](docker.md). This guide covers the native systemd install.
+
 | Listener | Address | Reached by |
 |---|---|---|
 | Admin UI and API | `127.0.0.1:8787` | Tailscale Serve only (never Funnel) |
@@ -22,12 +25,13 @@ the nftables guard (`deploy/nftables/peekaboo.nft`), the Caddy fragment
 
 - Ubuntu 24.04 LTS (or a comparable systemd distribution) on a VPS large enough for the game
   servers and Peekaboo together. Peekaboo needs very little (see
-  [Resource budget](#11-resource-budget)); each game server's own budget is separate.
+  [Resource budget](#12-resource-budget)); each game server's own budget is separate.
 - `systemd`, `nftables`, `curl`, `ca-certificates`.
 - **Caddy 2.10 or newer** (`caddy`), for the public telemetry route only (the snippet uses `request_body` and `log_skip`).
 - **Tailscale** from the official apt repository, for admin access.
-- The `peekaboo` and `peekaboo-ctl` binaries built from this repository
-  (`make build`, producing `bin/peekaboo` and `bin/peekaboo-ctl`).
+- The release archive from `make dist` (containing `bin/peekaboo`,
+  `bin/peekaboo-ctl`, `bin/SHA256SUMS` and `deploy/`), built on a build host or
+  on the VPS.
 
 The installer does not install game servers, game units, Caddy, or Tailscale
 packages; it configures Peekaboo and stops if a prerequisite is missing.
@@ -53,24 +57,33 @@ user. The installer never overwrites an existing `peekaboo.toml`.
 
 The service unit (`peekaboo.service`) has **no `After=`, `Requires=` or
 `Wants=` on any game unit**. Restarting or stopping Peekaboo never touches a
-game server; starting a game never starts Peekaboo.
+game server; starting a game never starts Peekaboo. It does require
+`peekaboo-firewall.service`, so Peekaboo does not start without the admin guard.
 
 ## 2. Install
 
-Build on a build machine (or on the VPS), then copy `bin/`, `deploy/` and a
-checksum file to the VPS:
+Build release archives on a build machine (or on the VPS):
 
 ```sh
-make build
-sha256sum bin/peekaboo bin/peekaboo-ctl > bin/SHA256SUMS
+make dist
 ```
 
-On the VPS, as root:
+This writes `dist/peekaboo-<version>-linux-<arch>.tar.gz` for `amd64` and `arm64`.
+Each archive extracts to one top-level directory,
+`peekaboo-<version>-linux-<arch>/`, containing `bin/peekaboo`,
+`bin/peekaboo-ctl`, `bin/SHA256SUMS` and `deploy/`.
+
+Copy the matching archive to the VPS, extract it, verify the binaries and run the
+installer from the extracted top-level directory. On the VPS:
 
 ```sh
+tar -xzf peekaboo-*-linux-amd64.tar.gz
+cd peekaboo-*-linux-amd64
+sha256sum -c bin/SHA256SUMS
+
 sudo deploy/install.sh \
-  --bins /path/to/bin \
-  --sha256 /path/to/bin/SHA256SUMS \
+  --bins bin \
+  --sha256 bin/SHA256SUMS \
   --tailscale-host vps.example.ts.net:8443 \
   --telemetry-host telemetry.example.com \
   --admin alice@example.com \
@@ -98,11 +111,15 @@ units, adapters or binaries):
    `/run/peekaboo-ctl` plus every adapter's `hold_file`/`native_lock` directory
    and `writable_paths` (re-run the installer after adding or changing an
    adapter so the helper can write its hold/lock and release paths).
-6. Installs `/etc/nftables.d/peekaboo.nft`, checks it with `nft -c`, replaces
-   the `inet peekaboo` table and loads it. If `/etc/nftables.conf` does not
-   include `/etc/nftables.d`, it prints a warning: add
-   `include "/etc/nftables.d/*.nft"` there and enable `nftables.service` so the
-   guard survives reboot.
+6. Installs `/etc/nftables.d/peekaboo.nft` and `peekaboo-firewall.service`,
+   checks the `.nft` file with `nft -c -f`, then runs `systemctl daemon-reload`,
+   `systemctl enable peekaboo-firewall.service` and
+   `systemctl restart peekaboo-firewall.service`. The firewall unit loads the
+   guard at boot without flushing UFW's or Docker's rules. **Never enable
+   `nftables.service` to persist the guard.** If `nftables.service` is enabled,
+   the installer warns that reloading it, or running
+   `nft -f /etc/nftables.conf`, removes the guard until
+   `systemctl restart peekaboo-firewall.service`.
 7. Installs the Caddy fragment and the `PEEKABOO_TELEMETRY_HOST` environment
    drop-in for `caddy.service`, validates the Caddyfile with
    `caddy validate` (rolling the fragment back on failure), and reloads or
@@ -116,12 +133,15 @@ units, adapters or binaries):
    command line) and
    `tailscale serve --bg --https=8443 http://127.0.0.1:8787`. Without an auth
    key file it only prints those two commands.
-9. Enables and starts `peekaboo.service`, `peekaboo-ctl.socket`,
-   `peekaboo-backup.timer` and Caddy.
+9. Enables and starts `peekaboo-firewall.service`, `peekaboo.service`,
+   `peekaboo-ctl.socket`, `peekaboo-backup.timer` and Caddy. Because
+   `peekaboo.service` has `Requires=peekaboo-firewall.service`, stopping the
+   firewall unit stops Peekaboo; restarting it can briefly restart the dashboard.
 10. Verifies the admin guard: root (Tailscale Serve) must be able to connect
     to `127.0.0.1:8787`, uid 65534 (`nobody`) must be rejected, and
     `tailscaled` should run as uid 0. The installer fails if a non-root process
-    can reach the admin listener.
+    can reach the admin listener, and stops and disables `peekaboo.service`
+    first.
 
 Useful flags: `--dry-run` prints every action and changes nothing (it still
 runs the preflight checks; add `--skip-tailscale --skip-caddy` to preview on a
@@ -232,6 +252,18 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H "Host: $H" \
 If Serve traffic is not uid 0 (for example `tailscaled` runs unprivileged),
 **stop and fix that before trusting any identity header**: the nftables rule
 allows uid 0 and rejects everyone else.
+
+The guard is loaded at boot by `peekaboo-firewall.service` (which loads
+`/etc/nftables.d/peekaboo.nft`). If `nft list table inet peekaboo` is empty,
+run `sudo systemctl restart peekaboo-firewall.service`: `start` does nothing
+while the unit is active. Peekaboo refuses to start if the guard cannot load;
+this is intended. Never enable `nftables.service` to persist the guard: the
+firewall unit already does that, and Ubuntu's default `/etc/nftables.conf`
+flushes UFW's and Docker's rules. Known limit: `systemctl reload nftables`,
+`nft flush ruleset` or deleting the table by hand removes the guard while
+Peekaboo keeps running; restart `peekaboo-firewall.service` afterwards to
+reload it. Because `peekaboo.service` has `Requires=peekaboo-firewall.service`,
+restarting the firewall unit can briefly restart the dashboard.
 
 ## 4. Caddy telemetry route
 
@@ -403,7 +435,115 @@ files as root-only configuration and review them like sudoers rules. Keep game
 data outside `/home` and `/root`: the helper has `ProtectHome=yes` and cannot
 read or write there.
 
-## 7. Backups, restore, retention and disk
+If the game server itself runs in a container (Docker or another PID
+namespace), set `containerized = true` under `[games.<id>]` in
+`peekaboo.toml`. Peekaboo cannot check that process through `/proc`: after a
+disconnect the server reports `link_down` for 30 s and then `down`, and a
+reconnect resets it to `ok`. A network fault longer than 30 s therefore looks
+like a crash. Use one hosting style per game id. For a full Docker Compose
+deployment see [docker.md](docker.md).
+
+## 7. Stopping a game server cleanly
+
+Godot 4 exits on `SIGTERM` without notifying scripts. A plain `systemctl
+restart` or `docker stop` therefore closes the agent connection without a
+`goodbye`, and Peekaboo records the run as an unclean exit (a crash). To stop
+cleanly, have the game poll for a stop file; when it appears, call
+`LiveOps.shutdown()` (which sends `goodbye {reason:"shutdown"}` and ends the run
+cleanly as `shutdown`) and quit:
+
+```gdscript
+const STOP_FILE := "/run/example-game/stop"
+var _stopping := false
+
+func _process(_delta: float) -> void:
+	if _stopping or not FileAccess.file_exists(STOP_FILE):
+		return
+	_stopping = true
+	LiveOps.flush()
+	await get_tree().create_timer(0.8).timeout
+	LiveOps.shutdown(500)
+	await get_tree().create_timer(0.1).timeout
+	get_tree().quit(0)
+```
+
+`LiveOps.shutdown()` does not block waiting for the server to receive the
+goodbye, hence the short wait afterwards. Remove the stop file before starting
+the server again.
+
+### systemd `ExecStop`
+
+Create a writable runtime directory for the game user, then touch the stop file
+and wait for the process to exit before systemd sends its default signal:
+
+```ini
+[Service]
+User=game
+RuntimeDirectory=example-game
+ExecStartPre=/bin/rm -f /run/example-game/stop
+ExecStop=/bin/sh -c 'touch /run/example-game/stop; while kill -0 "$MAINPID" 2>/dev/null; do sleep 0.2; done; rm -f /run/example-game/stop'
+TimeoutStopSec=20s
+```
+
+The `ExecStop` shell runs as the service user (`$MAINPID` is provided by
+systemd). If the game does not exit within `TimeoutStopSec`, systemd sends
+`SIGTERM` and then `SIGKILL` as usual. `systemctl restart` and
+`systemctl stop` both use `ExecStop`.
+
+### Container entrypoint
+
+A container running Godot directly as PID 1 gets `SIGTERM` on `docker stop` and
+exits without running scripts. Start the game behind a small entrypoint that
+turns `SIGTERM` into the stop file and waits for the game to quit:
+
+```sh
+#!/bin/sh
+set -eu
+STOP=/run/game/stop
+rm -f "$STOP"
+trap 'touch "$STOP"' TERM INT
+# Start the game as a child; "$@" is the game command and args.
+"$@" &
+child=$!
+while kill -0 "$child" 2>/dev/null; do
+  sleep 0.2
+done
+wait "$child"
+```
+
+The stop path must be writable by the game user (`/run/game` or a mounted
+directory). Give Docker enough time to wait for the poll and quit:
+
+```yaml
+services:
+  game:
+    stop_grace_period: 20s
+    entrypoint: ["/usr/local/bin/stop-entrypoint.sh"]
+    command: ["godot", "--headless", "--path", "/game", "--", ...]
+```
+
+```sh
+docker stop -t 20 game
+```
+
+### Alert during planned restarts
+
+A stopped server still becomes `down` (the containerized 30 s delay only delays
+`link_down` to `down`; a dead host PID is `down` immediately), so `server_down`
+with `for_s: 0` can fire during a restart that takes longer than an evaluator
+tick. Set a 30 s delay on the rule:
+
+```sh
+sudo curl -sS -X PUT 'http://127.0.0.1:8787/api/v1/games/<game>/alert-rules/server_down?server=<server>' \
+  -H "Host: $H" -H 'Tailscale-User-Login: alice@example.com' \
+  -H 'X-Peekaboo-CSRF: <csrf>' -H 'Content-Type: application/json' \
+  --data '{"enabled":true,"params":{},"for_s":30,"hold_s":120}'
+```
+
+Replace `H`, the CSRF token and the ids for your deployment; `for_s: 30` makes
+the alert fire only when the server has been `down` for 30 s.
+
+## 8. Backups, restore, retention and disk
 
 - **Retention:** raw events, samples, rounds and other raw tables are kept for
   `[retention] raw_days` (default 90 days). Events older than 7 days are
@@ -440,7 +580,7 @@ read or write there.
   copies of the database size. Check `du -sh /var/lib/peekaboo
   /var/backups/peekaboo` and the Overview host disk gauge.
 
-## 8. Multi-game and multi-server layout
+## 9. Multi-game and multi-server layout
 
 One Peekaboo install serves many games and many server processes on the same
 VPS. Every stored record is scoped by `(game_id, server_id)`; the UI only shows
@@ -463,7 +603,7 @@ screens for capabilities the selected game's manifest declares.
   memory cap and remember Peekaboo's own ceiling is 128 MB for the service plus 32 MB for the
   helper.
 
-## 9. Local development
+## 10. Local development
 
 For local UI/API work without Tailscale, Caddy or root:
 
@@ -494,7 +634,7 @@ dev mode with grants (the `dev = true` scalar and `[dev]` table cannot both
 appear in one TOML document). `scripts/dev.toml` is not a production config
 and must never be installed as `/etc/peekaboo/peekaboo.toml`.
 
-## 10. Upgrading and rolling back Peekaboo
+## 11. Upgrading and rolling back Peekaboo
 
 Migrations run automatically when the service starts and have **no down
 migrations**: a newer database is refused by an older binary. Always take a
@@ -533,7 +673,7 @@ pre-migration snapshot before replacing the `peekaboo` binary.
 Add `peekaboo-ctl` upgrades and config changes to the same change window, and
 smoke-test the admin UI through Tailscale Serve after the restart.
 
-## 11. Resource budget
+## 12. Resource budget
 
 Peekaboo is designed to stay small next to the game server(s) on the same host:
 
@@ -549,7 +689,7 @@ only), Tailscale and the game server share the rest of the machine. If a game
 is added, size its own unit cap so the machine still leaves headroom for the
 OS page cache.
 
-## 12. Troubleshooting and removal
+## 13. Troubleshooting and removal
 
 - Service logs: `journalctl -u peekaboo.service -n 50 -f` (JSON logs to
   journald). Helper audit/action log: `journalctl -u 'peekaboo-ctl@main.service' -n 50`.
@@ -560,13 +700,23 @@ OS page cache.
   checks manifest validity, key file correctness and service reachability.
 - Tailscale: `tailscale status`, `tailscale serve status`, `tailscale funnel status`
   (Funnel must be off).
-- nftables guard: `nft list table inet peekaboo`; if the rule is missing after
-  reboot, add `include "/etc/nftables.d/*.nft"` to `/etc/nftables.conf` and
-  `systemctl enable --now nftables`.
+- Admin guard (`peekaboo-firewall.service`): `sudo nft list table inet peekaboo`,
+  `systemctl status peekaboo-firewall.service` and
+  `journalctl -u peekaboo-firewall.service -n 50`. If the table is missing, run
+  `sudo systemctl restart peekaboo-firewall.service`; `start` does nothing while
+  the unit is active. Peekaboo refuses to start if the guard cannot load; this
+  is intended. Never enable `nftables.service` to persist the guard: the
+  firewall unit already loads it at boot, and Ubuntu's default
+  `/etc/nftables.conf` flushes UFW's and Docker's rules. Known limit:
+  `systemctl reload nftables`, `nft flush ruleset` or deleting the table by
+  hand removes the guard while Peekaboo keeps running; restart the firewall
+  unit afterwards to reload it. Restarting the firewall unit can briefly
+  restart the dashboard because `peekaboo.service` has
+  `Requires=peekaboo-firewall.service`.
 - Caddy: `PEEKABOO_TELEMETRY_HOST=telemetry.example.com caddy validate --config /etc/caddy/Caddyfile`
   and `journalctl -u caddy -n 50`.
 - Start-up failure after an upgrade ("database is newer"): restore the
-  pre-upgrade snapshot or reinstall the newer binary; see [section 10](#10-upgrading-and-rolling-back-peekaboo).
+  pre-upgrade snapshot or reinstall the newer binary; see [section 11](#11-upgrading-and-rolling-back-peekaboo).
 - See the [troubleshooting guide](troubleshooting.md).
 
 Remove Peekaboo without touching game units or Tailscale Serve:

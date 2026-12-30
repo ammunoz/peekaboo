@@ -1,0 +1,11 @@
+.git
+.env
+.godot
+bin
+**/node_modules
+**/dist
+*.db
+*.db-*
+docs
+tests
+examples

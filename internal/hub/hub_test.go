@@ -95,6 +95,102 @@ func TestHealthStatesWithClock(t *testing.T) {
 	}
 }
 
+func TestContainerizedHealthStatesWithClock(t *testing.T) {
+	var mu sync.Mutex
+	now := time.UnixMilli(100000)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(ms int64) {
+		mu.Lock()
+		now = now.Add(time.Duration(ms) * time.Millisecond)
+		mu.Unlock()
+	}
+	h := New(WithClock(clock),
+		WithProcessChecker(func(pid int, pidStart int64) (bool, bool) { return true, true }),
+		WithContainerizedGames(func(gameID string) bool { return gameID == "container" }))
+
+	// Containerized: link_down until 30 s, then down; reconnect returns ok.
+	h.Connect("container", "s", "i_1", "dedicated")
+	h.SetInstance("container", "s", "i_1", 1, 1)
+	h.SetDeclared("container", "s", "sha256:x", "sha256:x", nil)
+	h.Heartbeat("container", "s", 1)
+	if got := h.Health("container", "s"); got != HealthOK {
+		t.Fatalf("connected health = %q, want ok", got)
+	}
+	if err := h.Disconnect("container", "s", true, "shutdown"); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if got := h.Health("container", "s"); got != HealthLinkDown {
+		t.Fatalf("at 0s health = %q, want link_down", got)
+	}
+	advance(30000)
+	if got := h.Health("container", "s"); got != HealthLinkDown {
+		t.Fatalf("at exactly 30s health = %q, want link_down", got)
+	}
+	advance(1)
+	if got := h.Health("container", "s"); got != HealthDown {
+		t.Fatalf("at 30.001s health = %q, want down", got)
+	}
+	h.Connect("container", "s", "i_2", "dedicated")
+	h.SetInstance("container", "s", "i_2", 1, 2)
+	h.SetDeclared("container", "s", "sha256:x", "sha256:x", nil)
+	h.Heartbeat("container", "s", 2)
+	if got := h.Health("container", "s"); got != HealthOK {
+		t.Fatalf("after reconnect health = %q, want ok", got)
+	}
+
+	// Containerized with PID 0 still reaches down after the timeout.
+	h.Connect("container", "pid0", "i_3", "dedicated")
+	h.SetDeclared("container", "pid0", "sha256:x", "sha256:x", nil)
+	h.Heartbeat("container", "pid0", 1)
+	if err := h.Disconnect("container", "pid0", true, "shutdown"); err != nil {
+		t.Fatalf("Disconnect pid0: %v", err)
+	}
+	advance(30001)
+	if got := h.Health("container", "pid0"); got != HealthDown {
+		t.Fatalf("pid 0 containerized health = %q, want down", got)
+	}
+
+	// Containerized client is always unknown after disconnect.
+	h.Connect("container", "client", "i_4", "client")
+	if err := h.Disconnect("container", "client", true, "shutdown"); err != nil {
+		t.Fatalf("Disconnect client: %v", err)
+	}
+	if got := h.Health("container", "client"); got != HealthUnknown {
+		t.Fatalf("containerized client health = %q, want unknown", got)
+	}
+
+	// Connected=false, EverConnected=true, DisconnectedAt=0 is unknown.
+	if got := h.HealthOf(State{
+		GameID: "container", ServerID: "x", Kind: "dedicated",
+		EverConnected: true, PID: 1,
+	}); got != HealthUnknown {
+		t.Fatalf("missing disconnect time health = %q, want unknown", got)
+	}
+
+	// Other game on the same hub keeps /proc PID behaviour.
+	h.Connect("host", "s", "i_5", "dedicated")
+	h.SetInstance("host", "s", "i_5", 1, 1)
+	h.SetDeclared("host", "s", "sha256:x", "sha256:x", nil)
+	h.Heartbeat("host", "s", 1)
+	if err := h.Disconnect("host", "s", true, "shutdown"); err != nil {
+		t.Fatalf("Disconnect host: %v", err)
+	}
+	advance(31000)
+	if got := h.Health("host", "s"); got != HealthLinkDown {
+		t.Fatalf("other game with alive PID health = %q, want link_down", got)
+	}
+	if got := h.HealthOf(State{
+		GameID: "host", ServerID: "s", Kind: "dedicated",
+		EverConnected: true, DisconnectedAt: h.Now(),
+	}); got != HealthUnknown {
+		t.Fatalf("other game with PID 0 health = %q, want unknown", got)
+	}
+}
+
 func TestDisconnectCrashVsGoodbye(t *testing.T) {
 	st := openStore(t)
 	var mu sync.Mutex

@@ -32,7 +32,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil || (!s.dev && s.tailscale != ""),
+		Secure:   r.TLS != nil || (!s.dev && s.tailscale != "" && s.scheme == config.TailscaleProtocolHTTPS),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"login":  p.login,

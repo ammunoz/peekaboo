@@ -8,6 +8,9 @@ dev = false
 # Exact Host the browser sends through Tailscale Serve: <node>.<tailnet>.ts.net:8443
 # (no scheme, no path). Requests with any other Host are refused with 403.
 tailscale_host = "vps.example.ts.net:8443"
+# Transport expected by the browser and Serve: "https" (default) or "http".
+# Use "http" only for a Headscale tailnet without HTTPS certificates.
+# tailscale_protocol = "http"
 
 # Roles file; this default is shown for completeness.
 roles_file = "/etc/peekaboo/roles.toml"
@@ -33,3 +36,7 @@ keep_daily = 14
 # Cross-origin web builds only. Same-origin builds need nothing here.
 # Example: web_origins = ["https://game.example"]
 web_origins = []
+# Set true when this game's servers run in Docker or another PID namespace.
+# Peekaboo cannot check their PID through /proc: after a disconnect the server
+# is link_down for 30 s and then down. Use one hosting style per game id.
+# containerized = true
