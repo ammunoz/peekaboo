@@ -59,7 +59,6 @@ func _install(consent: Dictionary, fake, clock_state = null, feedback_forms: Arr
 	f.close()
 	doc["client"]["consent"] = consent
 	if not feedback_forms.is_empty():
-		doc["capabilities"].append("feedback")
 		doc["feedback"] = feedback_forms
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_dir))
 	var mpath := _dir.path_join("peekaboo.json")

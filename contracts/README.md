@@ -21,6 +21,20 @@ canonical JSON has sorted object keys and no insignificant whitespace. Parsed ma
 defaults: `player_identity = "seat"`, `score_direction = "higher"`, event `version = 1`,
 command `danger = "low"`, `timeout_ms = 5000`, `client.consent.diagnostics = "opt_out"`.
 
+The optional `feedback` section (max 16 versioned forms) and the `feedback` capability are paired:
+a `feedback` section requires the capability (even if the array is empty), and the capability requires
+a non-empty `feedback` array. An absent section means no feedback forms; no default `feedback` array
+is added and no feedback field receives a default. Each form is closed (`id`, `version`, `label?`,
+`headline?`, `anonymous?`, `questions` with 1–16 closed questions); `id` and question `key` match
+`^[a-z][a-z0-9_]{0,31}$` and keys are unique and not reserved; `version` is 1–1,000,000 and
+`(id, version)` is unique. Types are `bool`, `int`, `float`, `string` (`max_len` 1–1000 characters,
+form sum ≤ 2000), and `enum` (`values` 2–12 unique non-empty strings ≤ 64 bytes); `int` and `float`
+require integer `min` and `max` with `min < max` and absolute value ≤ 1e9. `headline` must name an
+`int` or `float` question in the same form. A form definition never changes for a given
+`(game_id, id, version)` — any edit needs a new version; registered versions are never removed and
+results are never merged across versions. Full rules and limits are in
+`docs/reference/manifest.md#feedback`.
+
 ## Game server WebSocket `peekaboo.v1`
 
 Endpoint: `ws://127.0.0.1:8788/v1/server`, subprotocol `peekaboo.v1`, JSON text frames. Every
@@ -57,6 +71,26 @@ Core event names accepted in `batch.events[]` (entry: `name, at_ms, room_id?, ma
 player_ref?, props`): `player.joined`, `player.departed`, `match.started`, `match.ended`,
 `round.started`, `round.finished`, `scores.recorded`, `player.round`.
 
+Feedback events also use `batch.events[]` (the events lane) and are accepted only when the `events`
+and `feedback` wire capabilities are negotiated and the manifest declares the `feedback` capability.
+They are not core event names and do not appear in Explore or the `events` table.
+
+| Event | `props` (closed) |
+|---|---|
+| `feedback.submitted` | `form`, `version`, `answers{key: value}`, `submission_id`, `activity?`, `prompt_id?` |
+| `feedback.shown` | `form`, `version`, `submission_id`, `prompt_id`, `activity?` |
+
+`submission_id` is **required** on both events: 32 lowercase hex characters, made once by the addon
+when the event is built and kept unchanged when the event is requeued or resent. The stored record id
+is `"srv:" + submission_id` (never the batch's synthetic event id), so retries are idempotent and
+nothing in the id links feedback to a batch or player event. `prompt_id` is 32 lowercase hex; required
+on `feedback.shown` and optional on `feedback.submitted`. `answers` keys are the form's question keys;
+a `null` value means skipped, and at least one answer must remain. Reject codes: `undeclared_form`,
+`undeclared_question`, `bad_type`, `out_of_range`, `string_too_long`, `no_answers`, `bad_prompt_id`,
+`bad_submission_id`, plus existing event codes (`undeclared_prop`, `invalid_prop`, `unknown_event`,
+`undeclared_capability`, time-window codes). Feedback stored with a deleted
+response's record id is not restored.
+
 ## Client ingest `POST /telemetry`
 
 Write-only, `Content-Type: application/json`, no key or cookies. Body:
@@ -75,8 +109,28 @@ Limits: batch ≤ 40 records and ≤ 32 KiB, record ≤ 16 KiB, message ≤ 1 Ki
 | `device_info` | diagnostics | `device_type, os_family` |
 | `screen_view`, `funnel_step` | analytics | declared names and props only |
 | declared `game.*` | analytics | declared names and props only |
+| `feedback.submitted` | feedback | `form, version, answers{key: value}, activity?, prompt_id?` |
+| `feedback.shown` | analytics | `form, version, prompt_id, activity?` |
+
+`feedback.submitted` needs **no consent and no `client` section**: submitting is the consent, so this
+record is accepted even when analytics/diagnostics consent is off or no manifest is loaded, as long as
+the form version is registered. It is rate limited per `install_id` (burst 20, refill 1/min) and excess
+rejects with `feedback_limited`. `feedback.shown` is an analytics record and stays consent-gated by
+`client.consent.analytics`. Feedback records have a closed `data` object: `submission_id` and
+`player_ref` are unknown fields here (the record id is already a random 32-hex `record_id`), and
+`activity` is optional. Form definitions are looked up in the registered form registry, not the current
+manifest, so older registered versions keep working. `feedback.submitted` string answers are the
+exception to the 256 B string limit: each answer string is bounded by its question's `max_len`
+(characters, up to 1000; form sum ≤ 2000) and the whole record still has the 16 KiB `MaxRecordBytes`
+limit. Reject codes for feedback records add `undeclared_form`, `undeclared_question`, `bad_type`,
+`out_of_range`, `string_too_long`, `no_answers`, `bad_prompt_id`, `feedback_limited` to the existing
+codes (`unknown_field`, `missing_field`, `bad_type`, `too_large`, etc.).
 
 Deletion request: `{"schema":1,"op":"delete_install","game_id","install_id"}` → `202`, idempotent.
+Deletion removes that install's feedback responses/prompts and leaves deletion tombstones so a queued
+retry cannot restore them; anonymous feedback rows carry no install id and are not found by it.
 
 Responses: `202` accepted (duplicates too), `200 {accepted, rejected[{index,code}]}`, `400/405/415`
-drop batch, `413` split once, `429` retry after `Retry-After`, `5xx` backoff.
+drop batch, `413` split once, `429` retry after `Retry-After`, `5xx` backoff. Per-record feedback
+rejections use the codes above; accepted records are idempotent on `(game_id, record_id)`, and a
+retry after deletion adds nothing.

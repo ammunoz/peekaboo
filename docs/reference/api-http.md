@@ -45,9 +45,9 @@ Roles order: `viewer < moderator < operator < owner`. Grants come from the roles
 Screens returned by `/nav` per game, in this order: `overview`, `crashes`, `explore` (always
 present); then capability screens from the game's current manifest: `rooms` → `live`, `matches` →
 `matches`, `scores` → `scores`, `participation` → `participation`, `players` → `players` and
-`engagement`; then `alerts` and `releases` (always present, core); then `operations` for
-`operator`/`owner` when the game has a `dedicated` server with a registered adapter; finally `audit`
-for `operator` and `owner` on that game. The UI renders screens from this list only.
+`engagement`, `feedback` → `feedback`; then `alerts` and `releases` (always present, core); then
+`operations` for `operator`/`owner` when the game has a `dedicated` server with a registered adapter;
+finally `audit` for `operator` and `owner` on that game. The UI renders screens from this list only.
 
 ## Endpoints
 
@@ -66,6 +66,12 @@ for `operator` and `owner` on that game. The UI renders screens from this list o
 Only games the user has a grant for are listed. `capabilities` comes from the game's current
 manifest (may be `[]`). `health` is one of `starting`, `ok`, `degraded`, `unresponsive`,
 `link_down`, `down`, `unknown`.
+
+When the game's current manifest has the `feedback` capability, each game item also has a `badges`
+object with the number of unreviewed comments:
+`"badges":{"feedback":14}` (responses with `has_comment = true` and `reviewed_at` unset). The key is
+omitted when the capability is absent; if the count query fails the error is logged and `badges` is
+omitted.
 
 Health for a game with `containerized = true` under `[games.<id>]` in the config does not check a
 PID through `/proc`: after a disconnect its servers report `link_down` for 30 s and then `down`
@@ -334,6 +340,124 @@ Requires `viewer`; CSRF/Origin required (POST). Closed grammar, parameterised SQ
 
 `group` is present only when `split_by != "none"` (empty string is a valid group). `ts` is the
 bucket start in Unix ms. Events are scoped to the path game; other games' events are unreachable.
+
+### Feedback
+
+All feedback endpoints require the game's declared `feedback` capability and role `viewer` for reads.
+`POST .../review` and `DELETE` require role `moderator`; both check the game role and the module
+capability and audit denials. Unknown games, games without a grant, and games whose current manifest
+lacks `feedback` return `404 not_found`; data stays stored if the capability is removed. Every change
+is game-scoped (`id` from another game returns 404), writes exactly one audit row (`feedback.review` or
+`feedback.delete`, target is the response id, params `form`, `version` and for review `reviewed` only;
+never comment text), and publishes an SSE event of type `feedback` with no `data`. Form definitions
+come from the registered form registry, never only from the current manifest; stored versions remain
+readable while the capability is declared.
+
+Shared query filters for `/summary` and `/responses`:
+
+- `form` and `version` are required; an unknown form/version (or missing/non-positive version) returns
+  `404 not_found`.
+- `range` defaults to `30d` and accepts whole `Nd`, `Nw`, or `all` (up to 366 days); `Nm`/`Nh` and
+  other values return `400 invalid_range`.
+- `server`, `activity`, `release`, `platform` filter exact values.
+- `answer=<key>:<bucket index>` is repeatable; the key must be a declared non-string question and the
+  index a valid bucket from `feedback.Buckets` (bool: 0 No, 1 Yes; enum: declared order; int/float:
+  bucket ranges). A bad key/index returns `400 invalid_filter`.
+
+#### GET /api/v1/games/{g}/feedback/forms
+
+Returns registered forms and versions grouped by form id, with response counts. `current` is true for
+the highest version of that id in the game's current manifest (false for versions no longer declared).
+`definition` is the stored form JSON object; `first_seen_at` is when it was registered.
+
+```json
+{"game_id":"minimal-game","forms":[{
+  "id":"post_match","label":"Post-match","versions":[{
+    "version":2,"current":true,
+    "definition":{"id":"post_match","version":2,"questions":[...]},
+    "responses":440,"first_seen_at":1700000000000
+  }]
+}]}
+```
+
+#### GET /api/v1/games/{g}/feedback/summary?form=&version=&range=&server=&activity=&release=&platform=&answer=
+
+Returns aggregates for one registered form version and range. The current period and the equal period
+before it are read separately, each newest-first capped at 50,000 responses; `truncated` and
+`truncated_previous` report a cap hit, and when either is set the headline `delta` is null. Reading is
+done in one read-only transaction. Response shape:
+
+```json
+{"game_id":"g","source":"raw","form":"post_match","version":2,"range":"30d",
+ "truncated":false,"truncated_previous":false,
+ "kpis":{"responses":440,"responses_unfiltered":440,"prompts":1408,"prompts_answered":431,
+         "headline":{"key":"fun","mean":3.7,"n":432,"min":1,"max":5,"delta":0.1},
+         "comments":90,"to_review":14},
+ "trend":{"step_days":3,"points":[{"from":1700000000000,"to":1700259200000,"n":41,"mean":3.5}]},
+ "breakdown":{"activity":[{"key":"haul","label":"Haul","n":99,"mean":3.4}],"release":[],"platform":[]},
+ "questions":[{"key":"fun","type":"int","label":"How fun was that match?","answered":432,"skipped":8,
+               "mean":3.7,"buckets":[{"i":0,"label":"1","n":3}]}],
+ "facets":{"activity":[],"release":[],"platform":[]},
+ "releases":[{"release":"1.4.2","first_seen":1700000000000}]}
+```
+
+- `headline` is null when the form has no `headline`; `trend` and `breakdown` are then null too.
+  `trend.step_days` is 1 up to 14 days, 3 up to 45, else 7; points include empty buckets with
+  `mean: null`. For a headline to show `delta`, both periods need at least 30 answers.
+- `kpis.headline` has `mean`, `n`, `min`, `max`, `delta` (difference from the previous period's
+  mean; `range=all` has no previous period, so delta is null).
+- `prompts` and `prompts_answered` use the context filters (not answer filters); a completed response
+  counts as answering a prompt when it has the same `prompt_id`. `prompts: 0` means the game does not
+  report prompts; the rate `prompts_answered / prompts` never exceeds 100%.
+- `questions` entries include `mean` for `int`, `median`/`p10`/`p90` for `float`, `yes_pct` for
+  `bool`, and `buckets` for non-string types; each question's distribution uses every answer filter
+  except its own. `answered`/`skipped` count within the period.
+- `facets` list distinct non-empty `activity`/`release`/`platform` values for the form and range,
+  applying answer filters but ignoring the activity, release and platform filters.
+- `releases` list `app_version`s whose earliest run `started_at` falls inside the range (omitting a
+  release within one day of the game's oldest run, since purging makes that date meaningless).
+
+#### GET /api/v1/games/{g}/feedback/responses?form=&version=&range=&comments=&to_review=&q=&limit=&cursor=&server=&activity=&release=&platform=&answer=
+
+Returns one page of responses ordered by `occurred_at DESC, id DESC`. `limit` defaults to 20 and is
+clamped to 100 (`invalid_limit` if < 1 or not an integer); `cursor` is the opaque `next_cursor` from
+the previous page (`invalid_filter` if malformed). `comments=1` keeps only responses with a comment;
+`to_review=1` keeps unreviewed comments; `q` searches declared string answers (max 100 characters,
+literal `%`/`_`/`\`, `invalid_filter` if longer). The same shared filters (`form`, `version`,
+`range`, server/context/answer) apply. Response shape:
+
+```json
+{"game_id":"g","responses":[{
+  "id":42,"occurred_at":1700000000000,"form":"post_match","version":2,"source":"server",
+  "answers":{"fun":4,"comment":"Nice"},"has_comment":true,
+  "reviewed_at":null,"reviewed_by":"","activity":"gather","release":"1.0.0","platform":"linux",
+  "room_id":"r_1","match_id":"m_1","round":2,"player_ref":"p1","anonymous":false
+ }],"next_cursor":"MTcwMDAwMDAwMDAwMDox","total":440}
+```
+
+`anonymous` reflects the form's `anonymous` flag (not a column). `install_id`, `run_id` and `prompt_id`
+are never returned. `total` is a separate count with the same filters and no cursor.
+
+#### GET /api/v1/games/{g}/feedback/responses/{id}
+
+Requires `viewer`. Returns `{"game_id":"g","source":"raw","response":<response view>}` with the same
+fields as a list row plus full `answers`. Unknown, non-positive or other-game ids return `404
+not_found`. The response is still returned if its form definition is missing.
+
+#### POST /api/v1/games/{g}/feedback/responses/{id}/review
+
+Requires `moderator` and CSRF/Origin. Body `{"reviewed":true|false}` (closed object; missing or
+non-boolean `reviewed` returns `400 invalid_body`). Sets or clears `reviewed_at`/`reviewed_by` and
+returns `{"ok":true}`. Audited as `feedback.review` (params `form`, `version`, `reviewed`). Publishes
+SSE `feedback`.
+
+#### DELETE /api/v1/games/{g}/feedback/responses/{id}
+
+Requires `moderator` and CSRF/Origin. Deletes the response, its answers (cascade), and any prompts with
+the same `prompt_id` in the same game; writes deletion tombstones for the response and those prompts so a
+retry cannot restore them; audit and delete commit together as `feedback.delete`. Returns `{"ok":true}`.
+Unknown or other-game ids return `404 not_found`. Publishes SSE `feedback`. Comment text is gone from the
+database, but earlier database backups keep it until those backups are rotated.
 
 ### Commands
 
@@ -727,7 +851,9 @@ Requires `viewer` when `game_id` is given (404 for unknown/unauthorised games); 
 `game_id`, streams events for every game the user can read (403 if the user has no grants).
 `topics` is an optional comma-separated list of hub event types (`connected`, `hello`,
 `declarations`, `handlers`, `heartbeat`, `batch`, `gauges`, `rooms`, `goodbye`, `disconnect`,
-`command`, `ops`, `alert`).
+`command`, `ops`, `alert`, `feedback`). A `feedback` event (`type:"feedback"`, `game_id`,
+`server_id`, `at`, no `data`) is published when new feedback/prompt rows are stored or a response is
+reviewed or deleted; it carries no comment or answer text.
 
 Response headers: `Content-Type: text/event-stream`, no caching. On connect the server sends
 `: connected`, then events:

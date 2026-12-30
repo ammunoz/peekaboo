@@ -8,6 +8,20 @@ crash reports and admin actions, on the same VPS as the game server.
 - **Deploy guide:** [docs/guides/deployment.md](docs/guides/deployment.md)
 - **Worked example:** [docs/guides/worked-example.md](docs/guides/worked-example.md)
 
+## Screenshots
+
+![Overview dashboard](docs/screenshots/overview.png)
+
+*Overview: recent sessions, errors, server health and the current release.*
+
+![Live rooms](docs/screenshots/live.png)
+
+*Live rooms: connected servers, open rooms, players and server actions.*
+
+![Player feedback](docs/screenshots/feedback.png)
+
+*Feedback: player ratings and comments per form version, with the review queue and response detail.*
+
 Quick checks from a checkout:
 
 ```sh

@@ -100,6 +100,8 @@ Common pointers and fixes:
 | `/room_fields/...` or `/player_fields/...` `string fields require max_len`, `enum fields require values`, `not allowed for type` | Field type rules. | Add `max_len` for strings, non-empty `values` for enums; no `max_len`/`values` on other types; limit 24 room fields, 16 player fields, 16 event props, 128 metrics, 32 commands. |
 | `/commands/N/...` role/scope/danger/timeout errors | Invalid command declaration. | `scope` server\|room\|player; `role` moderator\|operator\|owner; `danger` low\|medium\|high; `timeout_ms` 1000–60000; args are field definitions (required unless `"optional": true`). |
 | `/client/consent/analytics` missing | A `client` section requires `client.consent.analytics`. | Add `"opt_in"` or `"opt_out"`. |
+| `/capabilities` `"feedback" capability required for feedback forms` or `/feedback` `feedback capability requires feedback forms` | `feedback` section/capability half-declared (even an empty array needs the capability). | Declare both: `"capabilities": [..., "feedback"]` and a non-empty `feedback` array. |
+| `/feedback/...` form/question errors (`version`, `min`, `max`, `max_len`, `headline`, reserved key) | Feedback form declaration is invalid. | Fix per [reference/manifest.md](../reference/manifest.md#feedback); `(id, version)` must be unique, `min`/`max` JSON integers with `min < max`, string `max_len` 1–1000 (form sum ≤ 2000), `headline` names an int/float question. A changed definition needs a new `version` and is rejected as `invalid_declaration` with ref `/feedback`. |
 | `manifest game_id "…" does not match connection game_id "…"` | Same as first row, from the service. | Same. |
 | "manifest: activity … rules_version …" from CLI | Same as rules row. | Same. |
 | file > 256 KiB / invalid JSON | Size or syntax. | Trim; validate JSON. |
@@ -342,7 +344,7 @@ The public ingest endpoint is `POST <ingest>/telemetry` (production: Caddy `POST
 | Status | Body | Meaning / fix |
 |---|---|---|
 | 202 | `{"accepted":N}` | all records accepted (duplicates count accepted). |
-| 200 | `{"accepted":N,"rejected":[{"index":i,"code":"…"}]}` | batch accepted partially; per-record codes: `too_large`, `invalid`, `bad_type`, `bad_record_id`, `bad_time`, `game_mismatch`, `bad_server_id`, `bad_app_run_id`, `bad_install_id`, `unknown_type`, `missing_field`, `reserved_key`. Fix the record; the client drops accepted/rejected batches and keeps going. Undeclared screens/funnel/events/events props are rejected (`game_mismatch`/`unknown_type`-style record errors or dropped client-side before queueing: `screen()` on an undeclared screen simply returns without queueing — check `client.screens`, `client.funnel`, `events`, `client.events`). |
+| 200 | `{"accepted":N,"rejected":[{"index":i,"code":"…"}]}` | batch accepted partially; per-record codes: `too_large`, `invalid`, `bad_type`, `bad_record_id`, `bad_time`, `game_mismatch`, `bad_server_id`, `bad_app_run_id`, `bad_install_id`, `unknown_type`, `missing_field`, `reserved_key`, and for feedback `undeclared_form`, `undeclared_question`, `out_of_range`, `string_too_long`, `no_answers`, `bad_prompt_id`, `feedback_limited` (see §11). Fix the record; the client drops accepted/rejected batches and keeps going. Undeclared screens/funnel/events/events props are rejected (`game_mismatch`/`unknown_type`-style record errors or dropped client-side before queueing: `screen()` on an undeclared screen simply returns without queueing — check `client.screens`, `client.funnel`, `events`, `client.events`). |
 | 400 | `invalid_json`, `invalid_body`, `invalid_request`, `unsupported_schema`, `invalid_game_id`, `unknown_game`, `too_many_records` | Malformed body, unknown top-level field, wrong schema version, unknown game (register + manifest first), > 40 records or > 32 KiB. Caddy caps body at 32768 too. |
 | 405 | `method_not_allowed` | Only `POST`/`OPTIONS` (Caddy also returns 405 for others). |
 | 413 | `too_large` | Whole body > 32768 bytes. The client splits the batch once; a still-oversize record is dropped and counted. If you call ingest manually, respect ≤ 40 records / ≤ 32 KiB. |
@@ -446,5 +448,34 @@ What the service logs: startup config/listeners, manifest `manifest.changed` and
 in the audit table, errors from listeners/aggregation/store, denied admin auth/CSRF in audit.
 Per-event batch rejects are returned in `batch_ack.rejects` and not logged individually. The
 helper writes `peekaboo-audit {json}` lines to stderr for every action and refusal. Peekaboo never
-logs client IPs; do not enable Caddy access logs on the telemetry site (the installed fragment
-sets `log_skip`).
+logs client IPs; comment/answer text is never logged or audited; do not enable Caddy access logs on
+the telemetry site (the installed fragment sets `log_skip`).
+
+## 11. Player feedback problems
+
+- **`undeclared_form`**: the form id/version is not in the registered form registry for that game.
+  Register/ship the manifest with the `feedback` capability and form (`peekaboo manifest add` or the
+  server's `declarations`) before shipping the game build; check `GET
+  /api/v1/games/{g}/feedback/forms`. Old client builds validate against the registry, so keep the
+  old version registered (removing it from the manifest does not unregister it); a version that was
+  never registered is rejected. The form must have been added with a `version`; edits require a new
+  version.
+- **Form version conflict**: the manifest reuses an existing `(form id, version)` with a different
+  definition (any change, including label/wording). Over the agent WebSocket this returns
+  `invalid_declaration` with ref `/feedback`; `peekaboo manifest add` prints an error and exits 1.
+  Nothing is partially registered. Bump `version` and update the game's `feedback()` calls (the
+  addon picks the highest version in the manifest); results for different versions are never merged.
+- **Missing response rate**: the summary shows a dash for the prompt rate when `kpis.prompts` is 0
+  ("The game doesn't report when it shows this form"). The game must call `LiveOps.feedback_shown()`
+  before showing the form. `prompts_answered` counts responses whose `prompt_id` matches a shown
+  prompt, so pass the returned id to `LiveOps.feedback(..., {"prompt_id": id, ...})`. On a client
+  `feedback_shown` is analytics-gated and returns `""` when analytics consent is off or the manifest
+  lacks `client.consent.analytics` (submissions still arrive); on a server it needs the negotiated
+  `feedback` capability, a ready connection, and the form declared in the manifest. `feedback.shown`
+  is not stored when the `events` wire capability is not negotiated.
+- **`feedback_limited`**: a `feedback.submitted` HTTP-ingest record was rejected by the per-install
+  limiter (burst 20, 1 token per minute; a retried record also consumes a token). It is per record in
+  the `200 {accepted, rejected[{index, code}]}` body and the client drops the batch (counting a
+  drop). Wait before resending. This limiter only bounds honest clients: anonymous forms use a fresh
+  record id/install id, so the per-IP limit is the real bound. Check `status().dropped` for
+  `rejected` counts and the server's ingest logs.

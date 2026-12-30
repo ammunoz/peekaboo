@@ -219,6 +219,24 @@ func _play_match(index: int) -> void:
 	if mid.is_empty():
 		return
 	var duration_ms := maxi(0, Time.get_ticks_msec() - match_start)
+	if str(LiveOps.status().get("state", "")) == "ready":
+		var last_round := maxi(0, _current_round)
+		var answers := {"fun": 4, "again": true, "comment": ""}
+		for bot in _bots:
+			if not bool(bot["connected"]):
+				continue
+			var ctx := {
+				"room_id": _room_id,
+				"match_id": mid,
+				"round": last_round,
+				"player_ref": str(bot["ref"]),
+				"activity": ACTIVITY,
+			}
+			var prompt_id := LiveOps.feedback_shown("post_match", ctx)
+			var feedback_ctx := ctx.duplicate()
+			if not prompt_id.is_empty():
+				feedback_ctx["prompt_id"] = prompt_id
+			LiveOps.feedback("post_match", answers, feedback_ctx)
 	LiveOps.end_match(mid, "completed", {"rounds_played": _rounds_started, "duration_ms": duration_ms})
 	print("minimal-game: match %d ended (rounds=%d)" % [index + 1, _rounds_started])
 

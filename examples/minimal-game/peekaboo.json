@@ -9,7 +9,8 @@
     "scores",
     "participation",
     "custom_events",
-    "commands"
+    "commands",
+    "feedback"
   ],
   "player_identity": "seat",
   "labels": {
@@ -57,6 +58,34 @@
           ]
         }
       }
+    }
+  ],
+  "feedback": [
+    {
+      "id": "post_match",
+      "version": 1,
+      "label": "Post-match",
+      "headline": "fun",
+      "questions": [
+        {
+          "key": "fun",
+          "type": "int",
+          "min": 1,
+          "max": 5,
+          "label": "How fun was that match?"
+        },
+        {
+          "key": "again",
+          "type": "bool",
+          "label": "Would you play again?"
+        },
+        {
+          "key": "comment",
+          "type": "string",
+          "max_len": 1000,
+          "label": "Anything else?"
+        }
+      ]
     }
   ],
   "room_fields": {

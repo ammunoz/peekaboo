@@ -744,6 +744,7 @@ func TestUndeclaredCapabilityRejected(t *testing.T) {
 
 	m := manifestMap(t, testGame, func(m map[string]any) {
 		m["capabilities"] = []string{"rooms", "players", "matches"}
+		delete(m, "feedback")
 	})
 	c := dial(t, env.ts, testGame, "prod", "k1", secretBytes(t, g.Secret))
 	c.auth("")
@@ -987,8 +988,6 @@ func TestSupersededClose4001(t *testing.T) {
 
 func feedbackManifest(t *testing.T, version int, label string) []byte {
 	return manifestMap(t, testGame, func(m map[string]any) {
-		caps, _ := m["capabilities"].([]any)
-		m["capabilities"] = append(caps, "feedback")
 		m["feedback"] = []any{map[string]any{
 			"id":      "post_match",
 			"version": version,
@@ -1086,8 +1085,6 @@ func feedbackFormMap(anonymous bool) map[string]any {
 func feedbackManifestWith(t *testing.T, form map[string]any) []byte {
 	t.Helper()
 	return manifestMap(t, testGame, func(m map[string]any) {
-		caps, _ := m["capabilities"].([]any)
-		m["capabilities"] = append(caps, "feedback")
 		m["feedback"] = []any{form}
 	})
 }
@@ -1383,7 +1380,18 @@ func TestFeedbackCapabilityNotDeclaredOrNotNegotiated(t *testing.T) {
 
 	t.Run("capability not declared", func(t *testing.T) {
 		env := newTestEnv(t, now)
-		c := newFeedbackClient(t, env, manifestMap(t, testGame, nil), nil, "i_fb_nodecl")
+		m := manifestMap(t, testGame, func(m map[string]any) {
+			delete(m, "feedback")
+			caps, _ := m["capabilities"].([]any)
+			kept := make([]any, 0, len(caps))
+			for _, c := range caps {
+				if c != "feedback" {
+					kept = append(kept, c)
+				}
+			}
+			m["capabilities"] = kept
+		})
+		c := newFeedbackClient(t, env, m, nil, "i_fb_nodecl")
 		batch := agentws.BatchBody{
 			BatchID: "b_nodecl_1", Seq: 1,
 			Events: []agentws.EventEntry{validEvent(now-1000, strings.Repeat("1", 32))},

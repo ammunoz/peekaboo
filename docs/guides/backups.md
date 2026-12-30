@@ -80,8 +80,8 @@ for investigation.
 
 Backed up (in the SQLite database): all games, servers and their key material, manifests and
 activity rules, events, samples, runs, matches/rounds/player scores, players, departures, error
-groups/events, commands, ops jobs, alert rules/alerts/transitions, audit log, aggregates and
-rollup state.
+groups/events, commands, ops jobs, alert rules/alerts/transitions, player feedback (forms,
+responses, answers, prompts and deletion tombstones), audit log, aggregates and rollup state.
 
 Not backed up by this command:
 
@@ -103,3 +103,27 @@ The database keeps raw data for `[retention].raw_days` (default 90 days) and agg
 groups/audit/manifests indefinitely; `backup.keep_daily` only controls the number of local backup
 archives and defaults to 14. Adjust `keep_daily` in `/etc/peekaboo/peekaboo.toml` according to disk
 space and how far back you need to restore.
+
+Player feedback is kept separately for `[retention].feedback_days` (default 365 days, minimum 1;
+an explicit 0 becomes the default). It covers five tables:
+
+- `feedback_forms` — registered form versions (immutable definitions, kept as registry history);
+- `feedback_responses` — one row per submitted response;
+- `feedback_answers` — answer values and comment text (cascade-deleted with the response);
+- `feedback_prompts` — one row per `feedback.shown` prompt;
+- `feedback_deleted` — deletion tombstones that stop queued retries from restoring a deleted
+  response or prompt.
+
+Responses and prompts older than `feedback_days` are removed by the background worker, including
+**unreviewed comments**; registered `feedback_forms` rows stay as registry history. Feedback
+retention is independent of `raw_days`, so feedback older than 90 days survives the raw purge until
+`feedback_days` expires. Deletion markers in `feedback_deleted`
+are kept for at least **8 days** (the larger of `feedback_days` and 8) because both the WebSocket and
+HTTP paths accept records up to 7 days old; expiring a tombstone sooner would let a retried record
+restore deleted text.
+
+Deleting a response in the dashboard or receiving "Forget this device" removes it from the live
+database (with tombstones), but **deleted comments remain in existing database backups until those
+backups are rotated out** by `backup.keep_daily`. Treat every backup archive as containing feedback
+text; when a deletion must also cover backups, rotate or destroy the relevant archives. Restoring an
+older snapshot also brings back feedback rows that were deleted after it was taken.

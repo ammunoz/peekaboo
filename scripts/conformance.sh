@@ -244,10 +244,10 @@ wait_api_check() {
 
 # --- Admin API assertions ---
 NAV="$(api "/nav" 2>/dev/null || true)"
-if [ -n "$NAV" ] && printf '%s' "$NAV" | jq -e '.games[] | select(.game_id == "minimal-game") | ((["live","scores","participation","players","engagement"] - .screens) | length == 0)' >/dev/null 2>&1; then
-  pass "/nav lists minimal-game with live/scores/participation/players/engagement screens"
+if [ -n "$NAV" ] && printf '%s' "$NAV" | jq -e '.games[] | select(.game_id == "minimal-game") | ((["live","scores","participation","players","engagement","feedback"] - .screens) | length == 0)' >/dev/null 2>&1; then
+  pass "/nav lists minimal-game with live/scores/participation/players/engagement/feedback screens"
 else
-  fail "/nav lists minimal-game with live/scores/participation/players/engagement screens"
+  fail "/nav lists minimal-game with live/scores/participation/players/engagement/feedback screens"
 fi
 
 if [ "$OVERVIEW_OK_SEEN" -eq 1 ]; then
@@ -286,6 +286,30 @@ wait_api_check "/errors has no server crash group" \
 wait_api_check "/audit has entries" \
   "/audit?game_id=minimal-game&limit=50" \
   '(.entries | length) > 0'
+
+# Feedback travels only through the server path; client consent and anonymous
+# forms are covered by the Go and Godot tests.
+wait_api_check "/games/minimal-game/feedback/summary has responses and prompts" \
+  "/games/minimal-game/feedback/summary?form=post_match&version=1&range=7d" \
+  '.kpis.responses >= 1 and .kpis.prompts >= 1'
+
+if [ -n "$CSRF" ]; then
+  EXPLORE_OUT="$(curl -sS -w '\n%{http_code}' -X POST "${BASE}/api/v1/games/minimal-game/explore" \
+    -H "Tailscale-User-Login: ${LOGIN}" \
+    -H "Origin: ${BASE}" \
+    -H "X-Peekaboo-CSRF: ${CSRF}" \
+    -H "Content-Type: application/json" \
+    --data '{"event":"feedback.submitted"}' 2>/dev/null || true)"
+  EXPLORE_CODE="$(printf '%s' "$EXPLORE_OUT" | tail -n 1)"
+  EXPLORE_BODY="$(printf '%s' "$EXPLORE_OUT" | sed '$d')"
+  if [ "$EXPLORE_CODE" = "400" ]; then
+    pass "/games/minimal-game/explore rejects feedback.submitted"
+  else
+    fail "/games/minimal-game/explore rejects feedback.submitted (HTTP ${EXPLORE_CODE}: ${EXPLORE_BODY})"
+  fi
+else
+  fail "/games/minimal-game/explore rejects feedback.submitted (no CSRF token)"
+fi
 
 echo "conformance: ${PASSED} passed, ${FAILED} failed"
 if [ "$FAILED" -ne 0 ]; then

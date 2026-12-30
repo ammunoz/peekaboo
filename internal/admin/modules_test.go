@@ -137,7 +137,7 @@ func TestModuleNavScreens(t *testing.T) {
 		}
 		byID[gm["game_id"].(string)] = screens
 	}
-	wantMinimal := "[overview crashes explore live matches scores participation players engagement alerts releases]"
+	wantMinimal := "[overview crashes explore live matches scores participation players engagement feedback alerts releases]"
 	if got := fmt.Sprint(byID[gameA]); got != wantMinimal {
 		t.Fatalf("minimal viewer screens = %s, want %s", got, wantMinimal)
 	}
@@ -148,7 +148,7 @@ func TestModuleNavScreens(t *testing.T) {
 	for _, g := range nav["games"].([]any) {
 		gm := g.(map[string]any)
 		screens := fmt.Sprint(gm["screens"])
-		if !strings.HasSuffix(screens, "engagement alerts releases audit]") {
+		if !strings.HasSuffix(screens, "engagement feedback alerts releases audit]") {
 			t.Fatalf("operator screens = %s, want audit last", screens)
 		}
 	}

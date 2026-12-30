@@ -894,8 +894,6 @@ func TestFeedbackOlderRegisteredVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc["game_id"] = "fb-old-version"
-	caps := doc["capabilities"].([]any)
-	doc["capabilities"] = append(caps, "feedback")
 	doc["feedback"] = []any{testFeedbackForm(2)}
 	body, _ := json.Marshal(doc)
 	e.addGame("fb-old-version", body)

@@ -49,6 +49,10 @@ static func register_command(name: String, handler: Callable) -> Error
 static func unregister_command(name: String) -> void
 static func complete_command(command_id: String, result: Dictionary) -> void
 
+# Feedback helpers (client and server nodes; also inert without an installed node)
+static func feedback_shown(form_id: String, context: Dictionary = {}) -> String
+static func feedback(form_id: String, answers: Dictionary, context: Dictionary = {}) -> bool
+
 # Client helpers (backed by the client node; also inert without an installed client node)
 static func first_run_needed() -> bool
 static func submit_first_run_consent(diagnostics: bool, analytics: bool) -> void
@@ -193,7 +197,7 @@ Keys on the **client** node:
 | `addon_version` | String | `"0.1.0"` |
 | `schema_hash` | String | `""` |
 | `capabilities` | Dictionary | `{}` |
-| `queued` | Dictionary | `{"diagnostics": n, "analytics": n, "total": n}` |
+| `queued` | Dictionary | `{"diagnostics": n, "analytics": n, "feedback": n, "total": n}` |
 | `dropped` | Dictionary | dropped counts by reason |
 | `total_dropped` | int | total dropped |
 | `in_flight` | int | 1 while a request is being sent, else 0 |
@@ -262,7 +266,7 @@ Nothing here throws or crashes when Peekaboo is not configured; every call has a
 | No node installed | Server helpers return immediately. `start_match` still returns an id: `info.match_id` if it is a valid opaque id, else a fresh random `"m_" + hex(8)`. `register_command` returns `ERR_UNAVAILABLE`. `status()` returns `{role:"", configured:false, state:"unconfigured", addon_version:"0.1.0", game_id:"", server_id:"", schema_hash:"", capabilities:{}, queued:{}, dropped:{total:0}, total_dropped:0, in_flight:0, last_error:"", noops:{}, url:"", endpoint:"", handlers:[]}`. `first_run_needed()` returns `false`. Client helpers return/do nothing. `node()` returns `null`. |
 | Node installed but not `configured` | Server: state `unconfigured`; module calls see no negotiated capabilities and are counted no-ops in `status().noops` (e.g. `"rooms"`, `"gauges"`); nothing is queued or sent. `register_command` still stores handlers locally and returns `OK`/`ERR_ALREADY_EXISTS` as usual; they are reported at the next `hello`. Client: setup returns before creating consent/queue; all helpers are no-ops (`first_run_needed()` is `false`). |
 | Configured, not yet `ready` (connecting/backoff) | Server module calls are counted no-ops because `has_capability()` requires state `ready`; data is **not** buffered from before readiness except what was explicitly queued after ready. Call `install_server()` early and wait for `status().state == "ready"` before sending if you need the first events. Commands may be registered at any time. |
-| Service did not negotiate a capability | The wire capabilities the addon offers are `core, gauges, events, commands, error_capture, rooms, players, matches, scores, participation` (version 1). The service answers with the intersection; a call for a non-negotiated capability is a counted no-op (`status().noops[cap]++`). |
+| Service did not negotiate a capability | The wire capabilities the addon offers are `core, gauges, events, commands, error_capture, rooms, players, matches, scores, participation, feedback` (version 1). The service answers with the intersection; a call for a non-negotiated capability is a counted no-op (`status().noops[cap]++`). |
 | Manifest lacks the capability | The addon may negotiate the wire capability and send, but the service rejects the affected events/rooms with `undeclared_capability` (or ignores rooms without `rooms`); counts appear in the next `batch_ack.rejects` (`seen` indirectly via server responses, not in addon `noops`). Declare the capability to use the module. |
 | Invalid arguments / undeclared field / reserved key | Addon drops the call and increments `noops["<module>.<reason>"]` (for example `rooms.undeclared_room_field`, `scores.rules_version_mismatch`, `participation.undeclared_activity`, `events.undeclared_event`). Nothing is queued. |
 | Client helpers with consent off / undeclared analytics | `screen()` for an undeclared screen returns without queueing; `funnel()` likewise; analytics calls are dropped while analytics consent is not effective. `error`/diagnostics are dropped while diagnostics consent is off; disabling a class purges its queued records. |
@@ -395,6 +399,61 @@ the first opportunity window, so it can only give `partly_active`, or `active` w
 `allow_partly_active` is false (after `no_chance`, `disconnected` and `idle` are ruled out).
 Send action timestamps to get a real result.
 
+### Feedback helpers
+
+```gdscript
+static func feedback_shown(form_id: String, context: Dictionary = {}) -> String
+static func feedback(form_id: String, answers: Dictionary, context: Dictionary = {}) -> bool
+```
+
+Both work on a client node and a server node and pick the highest `version` of `form_id` declared in
+the loaded manifest. Calls are inert when no node is installed, or (client) when the client is not
+configured, or (server) before the connection is ready, when the service did not negotiate `feedback`,
+or when the manifest lacks the form/capability: they return `""` / `false`, and server-side refusals
+are counted no-ops (`status().noops["feedback"]` or `"feedback.<reason>"`, for example
+`feedback.undeclared_form`, `feedback.invalid_prompt_id`, `feedback.invalid_context`).
+
+- `context` accepts `activity` (declared in manifest `activities` when the manifest has activities) and
+  `prompt_id` (32 lowercase hex) on both roles. The server role also accepts `room_id`, `match_id`,
+  `round` and `player_ref`. On a client, room/match/round come from `set_match_context(...)` and are
+  ignored from `context`.
+- `feedback_shown(form_id, context)` records that the form was shown. It generates a random 32-hex
+  `prompt_id` when `context.prompt_id` is absent, and returns that id when the record was queued, or
+  `""` otherwise. On a client this is an `analytics` record and is silently dropped unless
+  `client.consent.analytics` is present and analytics consent is effective; on the server it needs the
+  negotiated `feedback` capability and no consent applies.
+- `feedback(form_id, answers, context)` validates `answers` with the same rules as the service
+  (`undeclared_question`, `bad_type`, `out_of_range`, `string_too_long`, `no_answers`; skipping a
+  question omits it or sends `null`; a string answer is cleaned and trimmed, an empty one is skipped,
+  and at least one answer must remain). It returns `true` when the `feedback.submitted` record was
+  queued. On a client this is class `feedback` and **needs no consent**: it is queued even when
+  analytics and diagnostics are off, is not purged when consent is withdrawn, and is dropped last by
+  queue overflow (after diagnostics and analytics). On the server, each `feedback.submitted` and
+  `feedback.shown` entry gets a random 32-hex `submission_id` in its props, made once when the entry
+  is built and kept across requeue/resend.
+- Anonymous forms (`"anonymous": true`): on a client each submitted/shown record is built with fresh
+  random `install_id` and `app_run_id` values and null `room_id`/`match_id`/`round`, leaving other
+  records unaffected; the server blanks those ids and floors timestamps to the hour. See
+  [guides/client-telemetry-and-privacy.md](../guides/client-telemetry-and-privacy.md#player-feedback).
+- Unsent feedback stays in the client queue for up to 7 days like other records; server-side feedback
+  lives in the pending event queue until acked. Comment text is never logged or audited.
+
+Example using `prompt_id` to pair the prompt with its response:
+
+```gdscript
+var prompt_id := LiveOps.feedback_shown("post_match", {"activity": "gather"})
+# Show the form. On a client prompt_id is "" when analytics consent is off;
+# feedback() still submits because submitting is its own consent.
+var context := {"activity": "gather"}
+if not prompt_id.is_empty():
+    context["prompt_id"] = prompt_id
+var ok := LiveOps.feedback("post_match", {
+    "fun": 4,
+    "comment": "Too long between rounds",
+}, context)
+print("feedback queued: ", ok)
+```
+
 ### Command helpers
 
 ```gdscript
@@ -489,6 +548,9 @@ noted, but the facade discards it.
 
 ### Analytics
 
+- `feedback_shown` is analytics-gated (requires `client.consent.analytics` and effective analytics);
+  `feedback` is class `feedback` and is sent regardless of the analytics and diagnostics choices.
+  See the feedback helpers above.
 - `screen(name: String, extra: Dictionary = {})` — queue a `screen_view`. `name` must be listed in
   `client.screens`; `extra` may contain only `"previous"` with a value also listed in
   `client.screens`. Requires effective analytics consent and a configured client; otherwise the
@@ -524,8 +586,10 @@ noted, but the facade discards it.
   `delete.pending`, generate a new random `install_id`, reset the session and immediately pump a
   `{"schema":1,"op":"delete_install","game_id","install_id"}` deletion request. Deletion requests
   have their own retry/backoff and are never dropped by queue caps. The server deletes that
-  install's events/samples/error_events/runs and, for `player_identity:"persistent"`, server rows
-  whose `player_ref` equals that install id. No-op if unconfigured.
+  install's events/samples/error_events/runs and its feedback responses/prompts, and, for
+  `player_identity:"persistent"`, server rows whose `player_ref` equals that install id (including
+  feedback rows). Anonymous feedback rows carry no install id, so they cannot be found by this call.
+  No-op if unconfigured.
 - `flush()` — immediate send attempt (also called on clean-exit markers).
 - Clean exit is recorded automatically on `NOTIFICATION_WM_CLOSE_REQUEST`, application pause
   (mobile background) and `NOTIFICATION_EXIT_TREE` (if not already ended), queueing `run_end` and

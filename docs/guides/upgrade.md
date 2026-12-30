@@ -30,8 +30,8 @@ reinterpret each other's frames.
 **Addon and service degrade through capability negotiation and optional fields:**
 
 - The addon offers wire capabilities `core`, `gauges`, `events`, `commands`, `error_capture`,
-  `rooms`, `players`, `matches`, `scores`, `participation` (each version 1). The service answers
-  with the intersection at the lower version. Only `core:1` is mandatory.
+  `rooms`, `players`, `matches`, `scores`, `participation`, `feedback` (each version 1). The service
+  answers with the intersection at the lower version. Only `core:1` is mandatory.
 - A newer addon talking to an older service counts calls for capabilities the service did not
   offer as no-ops (`status().noops`); it does not error or disconnect.
 - A newer service accepts an older addon that omits newer optional fields (for example
@@ -49,8 +49,11 @@ snapshot next to the database named `<db>.v<old-version>.<UTC timestamp>.bak` us
 That snapshot is a convenience, not a substitute for the verified backup described below.
 
 **Manifests are immutable and additive.** Bodies are stored once by hash; `rules_version` pins
-scoring definitions; old manifests and old activity versions stay queryable. A manifest change
-never requires a service restart or database migration.
+scoring definitions; registered feedback form definitions are immutable per `(game_id, form id,
+version)` (any edit needs a new `version`; old form versions stay registered and readable); old
+manifests and old activity versions stay queryable. A manifest change never requires a service
+restart or database migration — but an older service rejects an unknown `feedback` manifest field, so
+feedback needs the upgrade order below.
 
 **Roles and configuration are read at startup.** `roles.toml`, grants, `[games].web_origins`,
 `tailscale_host`, `tailscale_protocol`, listeners and helper socket path take effect only after restarting
@@ -119,6 +122,22 @@ The order below is the safe default: snapshot, service, helper/units only if cha
 and manifest rollouts at your own pace. Because of capability negotiation, upgrading the addon
 first is also safe when the service does not yet offer a new capability — the new addon simply
 no-ops it until the service catches up.
+
+**Player feedback upgrade order:** **server first**, then **register the manifest**, then **ship
+the game**.
+
+1. Upgrade the Peekaboo service binary first. An older server rejects a manifest containing the
+   `feedback` section as an unknown field (`invalid_declaration`), so the new manifest cannot be
+   registered before the service is upgraded.
+2. Register the manifest with its `feedback` capability and forms (`peekaboo manifest add`, or let
+   an upgraded game server declare it). This registers every form version; the same `(form id,
+   version)` with a different definition is rejected — bump the version instead.
+3. Only then ship the game build that calls `LiveOps.feedback` / `LiveOps.feedback_shown` or sends
+   feedback over HTTP ingest. A build that ships before its form is registered loses those
+   submissions (`undeclared_form` for the missing version, `undeclared_capability` over the agent
+   socket if the capability is not declared); registering the form later does not recover them
+   because the client drops rejected batches. Registering a new version later does not stop older
+   clients on earlier registered versions.
 
 ### 3.1 Service binary (unprivileged)
 
@@ -252,6 +271,11 @@ Rules for a safe manifest change:
   servers can use them once the manifest is current. Removing a field/event/command is allowed
   in a new manifest, but old servers still sending it will start getting rejects after they
   declare the new manifest; roll them together.
+- **Feedback forms** are registered when the manifest is added or declared, before the manifest
+  body is stored. A form definition never changes for `(game_id, form id, version)`; any edit
+  (including wording or labels) needs a new `version`, and results for versions are never merged.
+  Adding a new version is additive; removing a form from the manifest does not unregister it, so
+  old game builds keep working. See the feedback upgrade order in §3.
 - **Capability changes** alter which screens `/nav` offers immediately for the game when the
   manifest becomes current. Data already stored is not deleted by removing a capability.
 - **Game client manifest** matters at ingest: client `screens`, `funnel`, `events` and consent
@@ -363,6 +387,8 @@ not the first time restore is exercised.
 - [ ] New service binary installed atomically and restarted; `/healthz` is 200; log shows no
       migration or startup error.
 - [ ] Servers reconnected, health `ok`, `manifest_hash` matches current or drift is expected.
+- [ ] For feedback: service upgraded **first**, then manifest/forms registered, then the game build
+      shipped (a build shipped before its form is registered loses submissions).
 - [ ] Addon updated in game repos and re-imported; game checked against staging.
 - [ ] Helper/units updated only if changed; adapters re-tested with
       `peekaboo-ctl adapter test GAME SERVER`.

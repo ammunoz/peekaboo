@@ -49,10 +49,27 @@ missing clean-exit marker and are reported as `unclean_exit`, never as a crash.
 | `screen_view` | `screen` (required) and optional `previous`, each declared in `client.screens` |
 | `funnel_step` | `step`, declared in `client.funnel` |
 | `game.*` | declared in `events` or `client.events`, with declared prop names and types only |
+| `feedback.shown` | `form, version, prompt_id, activity?` for a declared feedback form |
 
 Analytics records are only accepted when the game's current manifest contains
 `client.consent.analytics` (`opt_in` or `opt_out`). Undeclared screens, steps,
 events or props are rejected.
+
+### Player feedback
+
+`feedback.submitted` (`form, version, answers{key: value}, activity?, prompt_id?`) is a separate
+record class, `feedback`. Submitting is the consent: it is accepted and sent whatever the analytics
+and diagnostics choices are, even when the manifest has no `client` section, and queued submissions
+are kept when analytics or diagnostics consent is withdrawn. Forms are validated against the
+registered form version (not only the current manifest), answers must match the declared question
+types, and at least one answer is required (`null`/omitted means skipped). `feedback.shown` is an
+analytics record and is consent-gated; unsent shown records are purged when analytics is withdrawn.
+The form's `anonymous` flag changes what is sent (see below).
+
+Before shipping, add a short plain-language line beside the game's **Submit** button, for example:
+"Submitting sends this feedback, the form version, your game version, platform, activity and any
+shown room/match/round context to the developer." Keep the wording consistent with the game's own
+privacy notice, and say when the form is anonymous; the game owns the final wording and placement.
 
 ## Consent
 
@@ -71,6 +88,31 @@ the manifest default. Choices are stored in
 - A game that wants a first-run prompt can call `LiveOps.first_run_needed()`
   and then `LiveOps.submit_first_run_consent(diagnostics, analytics)` from its
   own UI or the included `addons/peekaboo/ui/consent.gd` panel.
+- Submitting feedback is its own consent: `feedback.submitted` is sent **whatever** the analytics
+  and diagnostics choices are (and survives their withdrawal). Only `feedback.shown` is analytics
+  and follows the analytics choice. Do not gate the Submit button or `LiveOps.feedback(...)` on the
+  consent toggles.
+- The addon creates its local `install.json` and `session.json` (and `consent.json`/`queue.json`) on
+  the device before any consent choice, as it does today. Choosing an anonymous form changes what is
+  sent; it does not change or remove those local files. Use `LiveOps.forget_this_device()` or clear
+  the game's `user://peekaboo/<game_id>/` directory if the game wants to remove local state.
+
+### Anonymous forms
+
+A form with `"anonymous": true` is marked by the game; there is no separate opt-in at submission
+time.
+
+- On a client, for both `feedback.submitted` and `feedback.shown`, the addon replaces `install_id`
+  and `app_run_id` with fresh random 32-hex values for that record only and sends `room_id`,
+  `match_id` and `round` as `null`. Other records keep the real ids/context.
+- On the service (both HTTP ingest and agent WebSocket), anonymous rows have run, install, player,
+  room and match ids blanked, round cleared, and occurrence/received timestamps floored to the hour.
+  They keep the server id, activity, release, platform and that hour, plus the form version and
+  answers (and an internal prompt id that is not exposed by the API).
+- **Anonymous responses cannot be found by "Forget this device"** because the stored row has no
+  install id or player link. Anonymous means Peekaboo stores no link to the player; it is **not a
+  guarantee** against someone who has access to the database and server logs (for example via
+  timing, free-text comments, or operational logs).
 
 ## Limits and queue behaviour
 
@@ -78,14 +120,20 @@ Client limits (contracts §4):
 
 - Batch: ≤ 40 records and ≤ 32 KiB request body.
 - Record: ≤ 16 KiB serialised; `message` ≤ 1 KiB; all other strings ≤ 256 B.
+  **Exception:** `feedback.submitted` string answers are bounded by their question's `max_len`
+  (characters, up to 1000 per answer and 2000 summed over a form's string questions), not 256 B;
+  the 16 KiB record limit still applies. Redactions that make text longer are truncated back to
+  `max_len`. Excess feedback submissions per install are rate limited by the server
+  (`feedback_limited`, burst 20, 1/min).
 - Server time window: records may be up to 7 days old and at most 5 minutes
   in the future.
-- Client queue: ≤ 200 records and ≤ 256 KiB, TTL 7 days.
+- Client queue: ≤ 200 records and ≤ 256 KiB, TTL 7 days. Unsent feedback is kept on the device for
+  up to 7 days like other records (and is pruned once older than that).
   Persisted at `user://peekaboo/<game_id>/queue.json`. On overflow the client
   drops the oldest record by class priority: performance (`frame_rate`,
-  `load_time`) first, then screen/funnel/custom analytics, then connection
-  events, then other diagnostics; newest errors are kept. Deletion requests are
-  stored separately in `delete.pending` and are never dropped by queue caps.
+  `load_time`) first, then screen/funnel/custom analytics and `feedback.shown`, then connection
+  events, then other diagnostics, then `feedback.submitted` last; newest errors are kept.
+  Deletion requests are stored separately in `delete.pending` and are never dropped by queue caps.
 - Oversize records: the client drops oldest breadcrumbs first, then deepest
   stack frames (keeping the top), then drops the record and counts it. The
   server enforces the same size limits and rejects oversize records with
@@ -117,13 +165,22 @@ and backoff. The server returns `202` (idempotent) and:
 
 - deletes that install's `events`, `samples`, `error_events` and `runs` and
   recalculates client error-group counts approximately;
+- deletes that install's feedback responses and prompts (leaving deletion tombstones so a queued
+  retry cannot restore them). **Anonymous feedback rows carry no install id and cannot be found by
+  "Forget this device"**;
 - when the game's manifest declares `"player_identity": "persistent"`, also
   deletes server rows whose `player_ref` equals that `install_id` (`events`
-  payload/`player_ref`, `round_players`, `departures`, `players`).
+  payload/`player_ref`, `round_players`, `departures`, `players`, and feedback rows linked to that
+  player);
+- clears the local queue (including unsent feedback) and breadcrumbs.
+- Deleted comments/messages are removed from the live database, but **deleted comments remain in
+  existing database backups until those backups are rotated out** by `[backup].keep_daily`.
 
 A player can also withdraw analytics consent without deleting diagnostics, or
 disable everything from the game's settings via `set_diagnostics(false)` and
-`set_analytics(false)`.
+`set_analytics(false)`. Withdrawing analytics purges queued `feedback.shown` records but does not
+purge queued `feedback.submitted` submissions, and future submissions are still sent because
+submitting is consent.
 
 ## Server storage and privacy
 
@@ -152,6 +209,20 @@ How records are stored:
   becomes `client.load_time.<stage>`. Samples dedupe on
   `(game_id, record_id, metric)`.
 - `device_info` is stored once per install as the event `client.device_info`.
+- `feedback.submitted` and `feedback.shown` go to the dedicated feedback tables (`feedback_forms`
+  registry, `feedback_responses`, `feedback_answers`, `feedback_prompts`, `feedback_deleted`), not
+  the `events` table. Comment text is stored only in `feedback_answers` — never in `events`,
+  `audit_log`, server logs, reject paths or SSE payloads. Submissions are validated against the
+  registered form version, not only the current manifest; activity comes from the round when known,
+  then a declared client claim, else empty. Client `player_ref` is never trusted: it is linked only
+  for `persistent` games when `install_id` is a known player. Feedback is idempotent on
+  `(game_id, record_id)`; deleted rows are tombstoned so retries cannot restore them.
+- Feedback is kept for `[retention].feedback_days` (default 365 days, minimum 1), independently of
+  `raw_days`; after that, responses, prompts and their comments (including unreviewed comments) are
+  removed. Registered form definitions stay as registry history.
+- Anonymous forms send no player link: run/install/player/room/match ids and round are blanked and
+  timestamps floored to the hour; the server id, activity, release, platform and hour are kept.
+  Because the row has no install id, it is not removed by "Forget this device".
 - If a record names a server of the game that is already provisioned, that
   `server_id` is kept; otherwise it is stored under `server_id = "client"` with
   an auto-created `servers` row of kind `client` (existing rows and keys are

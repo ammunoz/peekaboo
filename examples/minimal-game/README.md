@@ -17,6 +17,9 @@ What it does:
   `scores.recorded`, `player.round` (status classified by the addon's generic
   participation classifier), `player.joined`/`player.departed`, and occasional
   `game.powerup` custom events.
+- Just before each completed match ends, every connected bot records
+  `feedback.shown` and `feedback.submitted` for the manifest's `post_match`
+  form, including the room, match, last round and its `player_ref`.
 - Registers handlers for the standard commands (`kick`, `message`,
   `close_room`, `end_round`, `drain`, `maintenance`) and the manifest's custom
   `set_next` command.

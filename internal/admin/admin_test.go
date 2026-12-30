@@ -569,8 +569,13 @@ func TestNavHidingWithoutCapabilities(t *testing.T) {
 	if len(minimal["capabilities"].([]any)) == 0 {
 		t.Fatalf("minimal-game capabilities missing")
 	}
-	if !strings.Contains(fmt.Sprint(minimal["screens"]), "overview") || strings.Contains(fmt.Sprint(minimal["screens"]), "audit") {
-		t.Fatalf("minimal viewer screens = %s", fmt.Sprint(minimal["screens"]))
+	minimalCaps := fmt.Sprint(minimal["capabilities"])
+	if !strings.Contains(minimalCaps, "feedback") {
+		t.Fatalf("minimal-game capabilities missing feedback: %s", minimalCaps)
+	}
+	minimalScreens := fmt.Sprint(minimal["screens"])
+	if !strings.Contains(minimalScreens, "overview") || !strings.Contains(minimalScreens, "feedback") || strings.Contains(minimalScreens, "audit") {
+		t.Fatalf("minimal viewer screens = %s", minimalScreens)
 	}
 
 	// Operator on plain-game sees audit even without optional capabilities.

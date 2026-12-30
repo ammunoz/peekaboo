@@ -146,8 +146,6 @@ func TestCLIManifestRegistersFeedbackForms(t *testing.T) {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			t.Fatal(err)
 		}
-		caps, _ := m["capabilities"].([]any)
-		m["capabilities"] = append(caps, "feedback")
 		m["feedback"] = []any{map[string]any{
 			"id":      "post_match",
 			"version": version,

@@ -32,3 +32,42 @@ fields and unknown non-fatal message types are ignored.
   `rejected`. The first terminal result wins; unknown ids and results from another server are
   ignored. Deadline expiry or a new `instance_id` in `hello` moves a non-terminal command to
   `unconfirmed` (never `failed`).
+
+## Player feedback
+
+- **Events lane.** `feedback.submitted` and `feedback.shown` are delivered inside `batch.events[]`
+  and count toward the batch's event limit. They are not core event names (they do not appear in
+  Explore or the `events` table). The service processes feedback only when the `events` lane is
+  negotiated; if `events` is not negotiated, the event loop does not run and nothing is stored. A
+  manifest without the `feedback` capability rejects them with `undeclared_capability`; when the
+  manifest declares it but the `feedback` wire capability was not negotiated, they are skipped
+  silently. The addon validates and queues server-side feedback in its `custom_events` lane so a
+  burst of feedback cannot push out core events.
+- **Idempotency.** Every feedback write is idempotent on `(game_id, record_id)`. Replaying a batch,
+  resending an event with the same `submission_id`, or retrying a client record after it was stored
+  adds nothing; deleting a response leaves a deletion tombstone, so a retry (including an
+  unacknowledged batch) cannot bring the response or its matching prompts back. The same applies to
+  "Forget this device" (`delete_install`) and moderator deletes.
+- **Why `submission_id` exists.** Ordinary WebSocket events are stored as
+  `srv:<server>:<batch>:<index>`, which ties a row to the batch containing the player's match and
+  gameplay events. Feedback must not reuse that form. On the agent WebSocket the addon therefore
+  makes a random 32-hex `submission_id` once, when the `feedback.*` event is built, and keeps it
+  unchanged when the event is requeued or resent (including `prepend_events`). The service stores
+  the record as `"srv:" + submission_id`; no batch id, run id or server id is part of that id. Over
+  HTTP ingest the record already has a random `record_id`; `submission_id` is not accepted there (it
+  is an unknown field). For anonymous forms the stored context is also scrubbed: run/install/player
+  ids, room/match ids and round are blank/null, timestamps are floored to the hour, and only the
+  server id, activity, release, platform, form version and prompt id remain (prompt id is not part
+  of the API).
+- **Form registration.** Manifests are registered by `declarations` (WebSocket) or
+  `peekaboo manifest add` (CLI); both register every `feedback` form version before storing the
+  manifest. The same `(game_id, form id, version)` with a different definition is rejected as
+  `invalid_declaration` with ref `/feedback` over the WebSocket (or an error from the CLI), and the
+  whole registration rolls back. A new `version` is accepted and both versions stay registered.
+  Forms are only added: removing a form from the manifest does not unregister it, so old game builds
+  keep working. HTTP-ingest submissions are validated against the registered form version, not
+  against the current manifest; agent-WebSocket submissions are validated against the manifest
+  the game declared (forms are registered before that manifest is stored).
+- **Comments stay private.** Comment/answer text lives only in the `feedback_answers` table, never
+  in `events`, `audit_log`, server logs, reject paths, SSE payloads or `batches.ack`. Feedback is
+  excluded from the normal event projection and Explore.
