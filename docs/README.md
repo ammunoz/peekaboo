@@ -44,18 +44,23 @@ A note on the manifest: it is declarative, not code. See
 - [concepts/integration-levels.md](concepts/integration-levels.md)
 
 ### Reference
+- [reference/cli.md](reference/cli.md) — `peekaboo version --json` and `peekaboo manifest check`: exit codes, stdin input and JSON output.
 - [reference/manifest.md](reference/manifest.md) — `peekaboo.json` fields and validation rules.
+- [reference/addon.md](reference/addon.md) — installing the Godot addon from a release zip or the registry, version and commit reporting, supported Godot versions, license and changelog.
 - [reference/api-gdscript.md](reference/api-gdscript.md) — every public `LiveOps` method (server and client), install options, env vars, `status()` keys, signals, thread rules, inert behaviour, Godot version support, C# status.
 - [reference/api-http.md](reference/api-http.md) — admin API (`/api/v1`), auth, roles, screens, module endpoints, commands, operations, errors, audit, SSE.
 - [reference/helper.md](reference/helper.md) — root helper `peekaboo-ctl`, adapter TOML, probe JSON, hold contract, helper socket protocol.
+- [reference/releases.md](reference/releases.md) — deploying a game release with `peekaboo-ctl release`: config, archives, commands, exit codes, systemd units, trigger and adapter.
 - [reference/protocol-notes.md](reference/protocol-notes.md) — additive notes on the game-agent protocol and command delivery.
-- [reference/alerts-releases.md](reference/alerts-releases.md) — alert rules and evaluator, release comparison, backup operations reference.
+- [reference/alerts-releases.md](reference/alerts-releases.md) — alert rules and evaluator, alert webhook, release comparison, backup operations reference.
 
 ### Guides
 - [guides/commands.md](guides/commands.md) — registering command handlers, standard commands, roles, retries, `unconfirmed`.
 - [guides/client-telemetry-and-privacy.md](guides/client-telemetry-and-privacy.md) — client diagnostics and analytics, consent modes, queue limits, forget-this-device, CORS/Web.
 - [guides/deployment.md](guides/deployment.md) — native VPS install (systemd, Tailscale Serve, nftables, Caddy), roles, adapters, clean game-server stops, backups, resource budget.
 - [guides/docker.md](guides/docker.md) — Docker Compose deployment for Peekaboo and/or game servers: settings, game registration, telemetry, backups, upgrades, security and troubleshooting.
+- [guides/docker-host.md](guides/docker-host.md) — Docker-host tools without the native service: unattended installer, shared Docker network, game `/run` folders, updater and host-tools updates.
+- [guides/host-a-game.md](guides/host-a-game.md) — host one game server in Docker from `deploy/host-template/`: runtime image pinned by digest, telemetry Caddy, clean stops and reboots, SSH release gate for CI, releases, updates, backups and removal.
 - [guides/backups.md](guides/backups.md) — `peekaboo backup`, `backup verify`, `restore`, the daily systemd timer, what is and is not backed up, off-box copies and the restore drill.
 - [guides/troubleshooting.md](guides/troubleshooting.md) — symptom → check playbook for the service, the addon, the dashboard and telemetry.
 - [guides/upgrade.md](guides/upgrade.md) — compatibility windows, upgrade order, snapshots, rolling manifest changes, rollback limits.
@@ -77,7 +82,9 @@ deployment artifacts.
 - **Saved views** — not implemented.
 - **CSV export** — not implemented.
 - **Free-form query builder** — not implemented; Explore is a closed, parameterised grammar.
-- **Webhook / ntfy notifications** — not implemented.
+- **Notification integrations beyond one webhook** — the optional server-wide alert webhook
+  (config only, see [reference/alerts-releases.md](reference/alerts-releases.md)) can target your
+  own endpoint or an ntfy URL; there are no per-game notification settings or dashboard editors.
 - **Consoles** — no console management.
 - **Player-hosted live control** — client telemetry only for single-player/player-hosted games.
 - **Per-game ingest tokens** — ingest identifies games by `game_id`; no per-game tokens.
@@ -87,16 +94,17 @@ deployment artifacts.
   (see [reference/api-gdscript.md](reference/api-gdscript.md#c-net-status)).
 
 Included and documented on their own pages: `peekaboo backup`, `backup verify` and
-`peekaboo restore` ([guides/backups.md](guides/backups.md)), alert rules and release comparison
-([reference/alerts-releases.md](reference/alerts-releases.md)), and the web Operations, Alerts,
-Releases and command controls. `peekaboo help` lists `serve`, `game add`, `server add`,
-`manifest add`, `list-servers`, `doctor`, `backup`, `restore`.
+`peekaboo restore` ([guides/backups.md](guides/backups.md)), alert rules, the optional alert
+webhook and release comparison ([reference/alerts-releases.md](reference/alerts-releases.md)), and
+the web Operations, Alerts, Releases and command controls. `peekaboo help` lists `serve`,
+`game add`, `server add`, `manifest add`, `manifest check`, `list-servers`, `doctor`, `backup`,
+`restore`, `alerts test-webhook`.
 
 ## Project layout (for orientation)
 
 ```text
-cmd/peekaboo/        serve, game add, server add, manifest add, list-servers, doctor, backup, restore
-cmd/peekaboo-ctl/    root helper: serve, adapter add|test, hold set|clear|status
+cmd/peekaboo/        serve, game add, server add, manifest add|check, list-servers, doctor, backup, restore, alerts test-webhook
+cmd/peekaboo-ctl/    root helper: serve, release, adapter add|test, hold set|clear|status, version
 internal/            config, store, manifest, agentws, ingest, project, aggregate, crash,
                      alerts, admin, audit, ops, commands, backup, hub, model
 addons/peekaboo/     live_ops.gd (class_name LiveOps), core/, modules/, client/, ui/, web/
@@ -114,4 +122,4 @@ docs/                this documentation
 - Dev loopback ports: admin `127.0.0.1:8787`, agent `ws://127.0.0.1:8788/v1/server`, ingest
   `127.0.0.1:8789`. Production uses the same loopback addresses behind Tailscale Serve and Caddy.
 - Godot support: **tested on 4.5+**; 4.2 is best-effort and untested; Godot 3 is unsupported.
-- Protocol `peekaboo.v1`, manifest version `1`, addon version `0.1.0` (see [guides/upgrade.md](guides/upgrade.md)).
+- Protocol `peekaboo.v1`, manifest version `1`, addon version `0.2.0` (see [guides/upgrade.md](guides/upgrade.md) and [addons/peekaboo/CHANGELOG.md](../addons/peekaboo/CHANGELOG.md)).

@@ -57,7 +57,52 @@ none --breach--> pending --(breach for for_s)--> firing --ack--> acknowledged
 - A partial unique index guarantees at most one non-resolved alert per `(game, server, kind)`.
 - Every transition is written to `alert_transitions` and published to the hub as SSE event type
   `alert` (filterable with `topics=alert`). Disabling a rule resolves any open alert for it.
-- Alerts are shown only in the dashboard; there are no webhook/ntfy notifications.
+
+## Alert webhook
+
+Alerts appear in the dashboard, and one optional server-wide webhook can also POST a small JSON
+body to an HTTP endpoint when an alert changes state. It is configured only in `peekaboo.toml`
+(there is no dashboard UI to edit it), so there is at most one webhook for the whole service; a
+game cannot register its own. The target can be your own endpoint or a notification service such
+as an ntfy topic URL.
+
+```toml
+[alerts]
+# Set one of these, not both. Neither set (or an empty value) disables it.
+webhook_url = "https://hooks.example.com/peekaboo-alerts"
+# webhook_url_file = "/etc/peekaboo/alert-webhook-url"
+```
+
+- `webhook_url` is the URL directly. `webhook_url_file` is a file whose contents are trimmed and
+  used as the URL; setting both is a configuration error and fails at startup/config load.
+- The URL must use `https` unless `dev = true` (in dev mode `http` and `https` are accepted).
+- The URL is a secret: it is never logged, never returned in errors, and never shown in the
+  dashboard. Use a file with restrictive permissions if you do not want it in `peekaboo.toml`.
+  HTTP errors (which would otherwise embed the URL) are scrubbed before they are logged or
+  returned.
+- The webhook sends `POST` with `Content-Type: application/json` and body (schema
+  `contracts/alert-webhook.schema.json`):
+
+```json
+{"schema":1,"game_id":"my-game","server_id":"prod","kind":"server_down","severity":"critical","state":"firing","at":1700000000000}
+```
+
+  `state` is the alert state (`pending`, `firing`, `acknowledged`, `resolved`); `at` is Unix time
+  in milliseconds. The body never includes player data, the alert message, metric values or error
+  text. Any 2xx response is success; non-2xx and network errors are failures.
+- Delivery uses a bounded queue of 64 notifications. If the queue is full the oldest pending
+  notification is dropped and counted, so a slow or broken endpoint never delays ingest, the
+  evaluator or the hub. One background goroutine sends each notification with a 10 s timeout and
+  at most 3 retries with exponential backoff (honouring service shutdown).
+- Send one test message with the same body shape (`kind` and `state` are `"test"`, empty game and
+  server):
+
+```text
+peekaboo alerts test-webhook [--config PATH] [--json]
+```
+
+  Exit `0` on a 2xx response, `1` otherwise. With `--json`, success prints
+  `{"sent":true,"status":200}`; failures print an error without the URL.
 
 ## Releases
 

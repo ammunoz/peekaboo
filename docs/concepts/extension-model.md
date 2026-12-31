@@ -8,7 +8,7 @@ repository**.
 
 | Layer | Owns | Lives in | Who changes it |
 |---|---|---|---|
-| **Core** | Transport (`peekaboo.v1` auth, hello, declarations, heartbeat, batches, acks, commands), build/run identity, health, gauges, error/crash capture and grouping, alerts, audit, Explore, the shell UI and admin auth. | `cmd/peekaboo`, `internal/{agentws,crash,alerts,audit,admin,hub,config,store,...}`, `addons/peekaboo/core/`, `addons/peekaboo/live_ops.gd`, `web/` shell | Peekaboo maintainers |
+| **Core** | Transport (`peekaboo.v1` auth, hello, declarations, heartbeat, batches, acks, commands), build/run identity, health, gauges, error/crash capture and grouping, alerts (dashboard plus one optional alert webhook), audit, Explore, the shell UI and admin auth. | `cmd/peekaboo`, `internal/{agentws,crash,alerts,audit,admin,hub,config,store,...}`, `addons/peekaboo/core/`, `addons/peekaboo/live_ops.gd`, `web/` shell | Peekaboo maintainers |
 | **Optional modules** | One capability each: `rooms` (live snapshots), `players` (joins/departures/player views), `matches` (matches/rounds), `scores` (score/stats series), `participation` (per-player round classification), `custom_events` (declared `game.*` events + Explore). Plus `commands`. | GDScript helper in `addons/peekaboo/modules/<module>.gd`, Go projector in `internal/project`, admin endpoints in `internal/admin/modules*.go`, UI screen in `web/src/screens/` | Peekaboo maintainers; enabled per game |
 | **Per-game layer** | Vocabulary (`labels`), activities and scoring rules, typed room/player fields, custom events, commands, client consent/screens/funnel, and the adapter code that calls `LiveOps` at game lifecycle points. | **The game's own repository**: `peekaboo.json` plus a script such as `server/liveops/adapter.gd` (name is yours) | The game's developers |
 
@@ -176,8 +176,11 @@ Peekaboo loads **no third-party code from a game or at runtime**. The UI sets CS
   fixed `argv` arrays executed by `peekaboo-ctl` (no shell, no caller-supplied paths/argv/units).
   Games cannot upload adapters through the admin API; operators install them with
   `peekaboo-ctl adapter add`.
-- **Free-form admin queries or HTTP hooks** — no webhook/ntfy notifications, saved views, CSV
-  export, consoles, per-game ingest tokens, or player-hosted live control in v1.
+- **Free-form admin queries or custom HTTP hooks** — the only outbound hook is one optional
+  server-wide alert webhook configured in `peekaboo.toml` (its URL is a secret, and its JSON body
+  carries only game/server/kind/severity/state/time, never player data or error text); there are
+  no arbitrary webhooks, per-game notification settings, saved views, CSV export, consoles,
+  per-game ingest tokens, or player-hosted live control in v1.
 
 Also deliberately game-side: consent wording/prompts and privacy disclosures, player identity
 choice (`seat` vs `persistent`), and whether gameplay analytics is opt-in or opt-out. Peekaboo

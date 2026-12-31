@@ -29,7 +29,10 @@ the adapter that calls `LiveOps` lives there too. Nothing game-specific goes int
   disable.
 - Host gauges on Overview (load, memory, disk) and any `gauge()` values you send, plus the
   hourly error series.
-- Audit log for CLI/service actions and later admin actions (operator/owner).
+- Audit log for CLI/service actions and later admin actions (operator/owner). Alerts always
+  appear in the dashboard; one optional server-wide webhook configured in `peekaboo.toml` can
+  also POST alert transitions to your endpoint (see
+  [reference/alerts-releases.md](../reference/alerts-releases.md#alert-webhook)).
 
 **Declare** — the minimum valid manifest:
 
@@ -492,8 +495,8 @@ privacy notice and store data-safety forms. You can ship server stats (A) before
 telemetry (C): they are independent. A practical order is Level 0 → 1 → 2 → server stats →
 client telemetry → commands/operations polish.
 
-**Not available** — custom reports, saved views, CSV export, free-form queries, webhooks/ntfy
-notifications, consoles, player-hosted live control, per-game ingest tokens, bans. Single-player
+**Not available** — custom reports, saved views, CSV export, free-form queries, arbitrary or
+per-game webhooks, consoles, player-hosted live control, per-game ingest tokens, bans. Single-player
 and player-hosted games get client telemetry only (no server-side live control).
 
 ---

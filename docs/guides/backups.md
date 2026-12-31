@@ -19,13 +19,25 @@ The unit runs:
 1. opens the live SQLite database and writes a consistent snapshot with `VACUUM INTO` to a temporary
    file in the backup directory;
 2. opens the snapshot read-only and requires `PRAGMA integrity_check` to return `ok`;
-3. zstd-compresses it to `<dir>/peekaboo-<UTC timestamp>.db.zst` (mode `0600`);
-4. writes a `<file>.sha256` sidecar (`<hex>  <basename>`);
+3. zstd-compresses it to a temporary dot file in the backup directory, renames it to
+   `<dir>/peekaboo-<UTC timestamp>.db.zst` (mode `0600`) and syncs the directory (best effort);
+4. writes the `<file>.sha256` sidecar (`<hex>  <basename>`, mode `0600`) and publishes it
+   just before the archive, so a visible archive always has a complete sidecar;
 5. rotates archives matching `peekaboo-*.db.zst`, keeping the newest `[backup].keep_daily`
-   archives and their sidecars (default `14`).
+   archives and their sidecars (default `14`), and removes leftover temp files and orphan
+   sidecars older than an hour from an interrupted run.
 
 It prints the archive path on stdout. The service's `ReadWritePaths` allow the database directory
 and `/var/backups/peekaboo`.
+
+For the Docker Compose install, the automatic updater
+([docker.md](docker.md#automatic-updates)) takes a verified pre-update snapshot with the old
+image in `/var/backups/peekaboo/pre-update` before switching versions. That subfolder is rotated
+by count with the same `keep_daily` setting, and the hourly `backup` container ignores it
+(`-maxdepth 1`). If a new version fails to start or does not stay healthy, the updater writes
+the old image pin back, stops both services and restores that snapshot only when the database
+versions differ. Restoring it loses data written after the snapshot was taken, and a completed
+restore is recorded so it is never run twice.
 
 Verify any archive:
 
@@ -90,12 +102,77 @@ Not backed up by this command:
 - game-server files and saves outside Peekaboo;
 - the backup directory itself once it is on the same disk.
 
-## Off-box copy
+## Off-site copies
 
-The daily timer only writes to the local backup directory. Copy archives off the VPS regularly
-(for example with `rsync`/`restic` to a separate host or object store), keeping the `.zst` and
-`.sha256` files together. Test a restore from the off-box copy periodically. The database contains
-server key secrets, so restrict off-box copies to trusted storage.
+The daily timer only writes to the local backup directory. Both install types include an optional
+backup copy hook that copies new archives off the host each hour. The hook files and timer are
+installed on native hosts and Docker hosts (`deploy/install.sh` and
+`deploy/install-docker-host.sh`), but the timer is **disabled** until you configure and enable it:
+
+```sh
+sudoedit /etc/peekaboo-backup-hook.conf
+sudo systemctl enable --now peekaboo-backup-hook.timer
+```
+
+`/etc/peekaboo-backup-hook.conf` is created only when missing (`0644 root:root`) with a commented
+sample. It holds `KEY=VALUE` lines, not shell:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `HOOK` | — (required) | absolute path of a root-owned, not group/other-writable executable, called with one argument: the path of a copied archive, beside its `.sha256` sidecar |
+| `PROJECT_DIR` | — | Compose project directory on Docker hosts; reads archives through `docker compose exec -T backup`; leave unset on native installs (they read as user `peekaboo` via `runuser`) |
+| `BACKUP_DIR` | `/var/backups/peekaboo` | backup directory (inside the container on Docker hosts) |
+| `TIMEOUT` | `30m` | timeout for each copy and for the hook run |
+
+Extra arguments belong in a small root-owned wrapper script named as `HOOK`. For example, to copy
+with `rclone` to an encrypted remote:
+
+```sh
+#!/bin/sh
+set -e
+name=${1##*/}
+rclone copyto "$1" "remote:peekaboo-backups/$name"
+exec rclone copyto "$1.sha256" "remote:peekaboo-backups/$name.sha256"
+```
+
+Or with `restic`:
+
+```sh
+#!/bin/sh
+exec restic backup -- "$1" "$1.sha256"
+```
+
+A run scans only the top level of `BACKUP_DIR` (`peekaboo-*.db.zst`; `pre-update/` is not copied).
+On the first run it copies only the newest backup present and marks the rest as already seen; later
+runs copy every new archive oldest first. Each archive and its sidecar is copied as the service
+user into a root-only temporary folder, its SHA-256 is checked, `HOOK` is run, and its name is
+recorded only after the hook succeeds; the copy is removed afterwards. A failure stops the run and
+the next hourly run retries it. Nothing changes the local backups, and a failing hook never fails
+or delays a backup. While an image update is running, the hook skips that hour silently.
+
+Delivery is at-least-once: a crash between the hook and recording its success re-sends that archive
+once, so `HOOK` should tolerate duplicates (`rclone`, `restic` and `rsync` do). State is in
+`/var/lib/peekaboo-backup-hook/state.json` (`0600 root`). The result is in
+`/var/lib/peekaboo-update/backup-hook.json` (`0644`):
+
+```json
+{"schema":1,"result":"delivered","archive":"peekaboo-20261228T000000Z.db.zst","last_success_at":"2026-12-28T01:00:00Z","finished_at":"2026-12-28T01:00:05Z","message":""}
+```
+
+`result` is `delivered`, `unchanged`, `failed` or `error`; the hook exits `0` for `delivered` and
+`unchanged`, and `1` for `failed` and `error`. With `docker-compose.helper.yml` on a Docker stack
+or on a native install (the service reads the host path directly), the Overview screen shows the
+last off-site copy result, the last successful copy time, and warns when no copy has succeeded for
+over 36 hours. There is no row when the hook has never run. The hook runs as root, so keep the
+wrapper and its config root-owned and not group/other-writable. See
+[docker-host.md](docker-host.md) for the Docker-host layout.
+
+Archives hold server keys, player feedback comments and deleted feedback until rotation;
+gzip/zstd is not encryption. Use an encrypted destination (an `rclone crypt` remote or `restic`)
+and restrict it to trusted storage. Test a restore from the off-site copy periodically.
+
+Rotation keeps the newest `keep_daily` (default `14`) local archives, so a stopped hook can lose
+unsent archives when older ones are rotated out.
 
 ## Retention
 

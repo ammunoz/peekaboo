@@ -18,6 +18,17 @@ fields and unknown non-fatal message types are ignored.
 - `GET /api/v1/games/{g}/commands` returns the server's reported `handlers` along with the command
   catalog; availability is computed from the manifest declaration plus this list.
 
+## Addon commit
+
+- `hello.addon.commit` is optional and additive: 1–64 hex characters or `dev`. The addon sends
+  the commit stamped into `core/build_info.gd` by `git archive`, or `dev` in a working copy.
+- A newer service accepts an addon that omits it (empty commit). An invalid value (longer than
+  64 characters or not hex/`dev`) is rejected with fatal `invalid_hello`.
+- The service records the value as `addon_commit` in the live server snapshot next to
+  `addon_version`; `/api/v1/games/{g}/servers` and `/overview` expose both, and the dashboard's
+  server details show the addon version and short commit.
+- Older services ignore the unknown field; this stays within `peekaboo.v1`.
+
 ## Command delivery and results
 
 - `command` (service → game) body: `command_id, name, target, args, issued_at_ms, deadline_ms,

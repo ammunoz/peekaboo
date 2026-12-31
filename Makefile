@@ -18,12 +18,13 @@ define require_tools
 	done
 endef
 
-.PHONY: build dist web test test-go test-godot conformance demo example-sync dev docs-check \
-	check verify shellcheck actionlint vuln secrets test-race image-test release-check hooks test-hooks
+.PHONY: build dist addon-archive web test test-go test-godot conformance demo example-sync dev docs-check \
+	check verify shellcheck actionlint vuln secrets test-race image-test release-check hooks test-hooks \
+	test-update test-update-docker test-backup-hook test-release-gate addon-version-check test-addon-version test-fetch-addon test-install-docker-host example-release example-test test-host-template vm-test
 
 build: web
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o $(BIN)/peekaboo ./cmd/peekaboo
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BIN)/peekaboo-ctl ./cmd/peekaboo-ctl
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(REVISION)" -o $(BIN)/peekaboo ./cmd/peekaboo
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(REVISION)" -o $(BIN)/peekaboo-ctl ./cmd/peekaboo-ctl
 
 dist: web
 	@set -eu; \
@@ -33,8 +34,8 @@ dist: web
 		stage="dist/$$name"; \
 		rm -rf "$$stage"; \
 		mkdir -p "$$stage/bin"; \
-		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o "$$stage/bin/peekaboo" ./cmd/peekaboo; \
-		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" $(GO) build -trimpath -ldflags="-s -w" -o "$$stage/bin/peekaboo-ctl" ./cmd/peekaboo-ctl; \
+		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(REVISION)" -o "$$stage/bin/peekaboo" ./cmd/peekaboo; \
+		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" $(GO) build -trimpath -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(REVISION)" -o "$$stage/bin/peekaboo-ctl" ./cmd/peekaboo-ctl; \
 		for bin in "$$stage/bin/peekaboo" "$$stage/bin/peekaboo-ctl"; do \
 			if grep -aqF "$(CURDIR)" "$$bin" || grep -aqF "$(HOME)" "$$bin"; then \
 				echo "error: $$bin contains a local path" >&2; \
@@ -43,14 +44,43 @@ dist: web
 		done; \
 		(cd "$$stage" && sha256sum bin/peekaboo bin/peekaboo-ctl > bin/SHA256SUMS); \
 		cp -R deploy "$$stage/deploy"; \
+		cp docker-compose.shared-network.yml "$$stage/docker-compose.shared-network.yml"; \
+		cp docker-compose.helper.yml "$$stage/docker-compose.helper.yml"; \
+		for f in \
+			deploy/docker/peekaboo-update \
+			deploy/docker/peekaboo-update.service \
+			deploy/docker/peekaboo-update.timer \
+			deploy/docker/peekaboo-backup-hook \
+			deploy/docker/peekaboo-backup-hook.service \
+			deploy/docker/peekaboo-backup-hook.timer \
+			deploy/systemd/peekaboo-release@.service \
+			deploy/systemd/peekaboo-release-tick@.timer \
+			deploy/install-docker-host.sh \
+			deploy/uninstall-docker-host.sh \
+			deploy/update-host-tools.sh \
+			deploy/lib/common.sh \
+			deploy/tmpfiles/peekaboo-docker-host.conf \
+			docker-compose.shared-network.yml \
+			docker-compose.helper.yml; do \
+			[ -e "$$stage/$$f" ] || { echo "error: $$stage missing $$f" >&2; exit 1; }; \
+		done; \
 		tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/$$name.tar.gz" "$$name"; \
 		rm -rf "$$stage"; \
 	done
-	git archive --format=zip --prefix=addons/peekaboo/ -o "dist/peekaboo-addon-$(VERSION).zip" HEAD:addons/peekaboo
+	$(MAKE) addon-archive VERSION="$(VERSION)"
 	cd dist && sha256sum \
 		"peekaboo-$(VERSION)-linux-amd64.tar.gz" \
 		"peekaboo-$(VERSION)-linux-arm64.tar.gz" \
 		"peekaboo-addon-$(VERSION).zip" > SHA256SUMS
+
+addon-archive:
+	$(call require_tools,git python3)
+	@set -eu; \
+	mkdir -p dist; \
+	zip="dist/peekaboo-addon-$(VERSION).zip"; \
+	git archive --format=zip -o "$$zip" HEAD addons/peekaboo; \
+	python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); names = z.namelist(); need = ["addons/peekaboo/LICENSE", "addons/peekaboo/README.md", "addons/peekaboo/core/build_info.gd"]; missing = [n for n in need if n not in names]; sys.exit("error: addon archive is missing " + ", ".join(missing)) if missing else None; data = z.read("addons/peekaboo/core/build_info.gd"); sys.exit("error: addon archive still contains $$Format; archive a commit, not a tree") if b"$$Format" in data else None' "$$zip"; \
+	(cd dist && sha256sum "peekaboo-addon-$(VERSION).zip" > "peekaboo-addon-$(VERSION).zip.sha256")
 
 web:
 	cd web && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run typecheck && npm run build
@@ -102,6 +132,14 @@ check:
 	$(MAKE) actionlint
 	$(MAKE) docs-check
 	$(MAKE) test-hooks
+	$(MAKE) test-update
+	$(MAKE) test-backup-hook
+	$(MAKE) test-install-docker-host
+	$(MAKE) test-host-template
+	$(MAKE) test-release-gate
+	$(MAKE) addon-version-check
+	$(MAKE) test-addon-version
+	$(MAKE) test-fetch-addon
 	$(GO) test ./...
 
 verify:
@@ -109,6 +147,7 @@ verify:
 	$(MAKE) test-race
 	$(MAKE) test-godot
 	$(MAKE) conformance
+	$(MAKE) example-test
 	$(MAKE) vuln
 	$(MAKE) secrets
 
@@ -119,7 +158,7 @@ test-race: web
 # docs-check.sh is Python despite its name, so shellcheck cannot read it.
 shellcheck:
 	$(call require_tools,shellcheck)
-	@files="$$(find scripts deploy -type f -name '*.sh' ! -name 'docs-check.sh' | sort)"; \
+	@files="$$(find scripts deploy examples -type f \( -name '*.sh' -o -name 'peekaboo-update' -o -name 'peekaboo-backup-hook' -o -path 'deploy/host-template/release-gate' \) ! -name 'docs-check.sh' | sort)"; \
 	if [ -d .githooks ]; then files="$$files $$(find .githooks -type f | sort)"; fi; \
 	shellcheck $$files
 
@@ -134,6 +173,48 @@ hooks:
 test-hooks:
 	$(call require_tools,git)
 	./scripts/test-hooks.sh
+
+test-update:
+	@bash scripts/test-update.sh
+
+test-backup-hook:
+	@bash scripts/test-backup-hook.sh
+
+test-install-docker-host:
+	@bash scripts/test-install-docker-host.sh
+
+test-host-template:
+	@bash scripts/test-host-template.sh
+
+vm-test:
+	@bash scripts/vm/vm-test.sh
+
+example-release:
+	@./examples/minimal-game/release.sh
+
+example-test:
+	@./examples/minimal-game/tests/server-mode-test.sh
+	@./examples/minimal-game/tests/client-test.sh
+
+test-release-gate:
+	@bash scripts/test-release-gate.sh
+
+addon-version-check:
+	$(call require_tools,git)
+	@./scripts/addon-version-check.sh
+
+test-addon-version:
+	$(call require_tools,git)
+	@bash scripts/test-addon-version.sh
+
+test-fetch-addon:
+	$(call require_tools,jq unzip python3)
+	@bash scripts/test-fetch-addon.sh
+
+test-update-docker:
+	$(call require_tools,$(DOCKER))
+	@$(DOCKER) compose version >/dev/null 2>&1 || { echo "error: docker compose not found" >&2; exit 1; }
+	DOCKER="$(DOCKER)" ./scripts/test-update-docker.sh
 
 vuln:
 	$(call require_tools,go)
@@ -152,16 +233,4 @@ image-test:
 
 release-check: export TAG := $(value TAG)
 release-check:
-	@if [ -z "$$TAG" ]; then \
-		echo "error: TAG is required (for example TAG=v0.1.0)" >&2; \
-		exit 1; \
-	fi
-	@version="$$(sed -n 's/^version="\(.*\)"$$/\1/p' addons/peekaboo/plugin.cfg)"; \
-	if [ -z "$$version" ]; then \
-		echo "error: could not read version from addons/peekaboo/plugin.cfg" >&2; \
-		exit 1; \
-	fi; \
-	if [ "$$TAG" != "v$$version" ]; then \
-		echo "error: TAG $$TAG does not match addon version v$$version" >&2; \
-		exit 1; \
-	fi
+	@./scripts/release-check.sh "$$TAG"

@@ -6,7 +6,7 @@ Peekaboo has three independently versioned parts that must keep talking to each 
 |---|---|---|---|
 | Service + admin UI | binary build, database `user_version` | `/opt/peekaboo/bin/peekaboo` (UI embedded in the binary) | replacing the binary and restarting |
 | Game agent protocol | WebSocket subprotocol `peekaboo.v1`, auth transcript `peekaboo-auth-v1` | service and `addons/peekaboo/core/` | changing both sides together only for a new subprotocol |
-| Addon | `addon_version` `0.1.0` (`addons/peekaboo/plugin.cfg`) | copied into each game repository | copying `addons/peekaboo/` and redeploying the game |
+| Addon | `addon_version` `0.2.0` (`addons/peekaboo/plugin.cfg`) | copied into each game repository | extracting the release zip (or copying `addons/peekaboo/`) and redeploying the game; see [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) |
 | Manifest | `manifest_version: 1` | `peekaboo.json` in each game repository | `peekaboo manifest add` or the server's `declarations` message |
 
 The root helper `peekaboo-ctl` is a separate root-privileged binary and adapter format (see
@@ -36,7 +36,8 @@ reinterpret each other's frames.
   offer as no-ops (`status().noops`); it does not error or disconnect.
 - A newer service accepts an older addon that omits newer optional fields (for example
   `hello.handlers` is treated as "no handlers", so commands are offered only after the addon can
-  report them). Unknown non-fatal message types are ignored.
+  report them; `hello.addon.commit` is optional and older services ignore it, leaving
+  `addon_commit` empty). Unknown non-fatal message types are ignored.
 - A manifest from an older addon is validated against the same rules. A manifest that uses a
   newer manifest schema version is rejected (`invalid_declaration` / `manifest_version`).
 
@@ -128,16 +129,41 @@ the game**.
 
 1. Upgrade the Peekaboo service binary first. An older server rejects a manifest containing the
    `feedback` section as an unknown field (`invalid_declaration`), so the new manifest cannot be
-   registered before the service is upgraded.
+   registered before the service is upgraded. Check the new binary with
+   `peekaboo version --json` and compare its `database_version` with the running version.
 2. Register the manifest with its `feedback` capability and forms (`peekaboo manifest add`, or let
    an upgraded game server declare it). This registers every form version; the same `(form id,
-   version)` with a different definition is rejected — bump the version instead.
+   version)` with a different definition is rejected — bump the version instead. Use
+   `peekaboo manifest check` first to see whether forms and activity versions are `ok`, `missing`
+   or `conflict` without touching the database (see [reference/cli.md](../reference/cli.md)).
 3. Only then ship the game build that calls `LiveOps.feedback` / `LiveOps.feedback_shown` or sends
    feedback over HTTP ingest. A build that ships before its form is registered loses those
    submissions (`undeclared_form` for the missing version, `undeclared_capability` over the agent
    socket if the capability is not declared); registering the form later does not recover them
    because the client drops rejected batches. Registering a new version later does not stop older
    clients on earlier registered versions.
+
+The order is service, manifest, game. For example, after replacing the service binary:
+
+```sh
+# 1. Service is upgraded and running (check binary/database version as needed).
+peekaboo version --json
+
+# 2. Check the manifest read-only; exit 0 ready, 3 missing, 4 conflict, 1 error, 2 usage.
+check_status=0
+peekaboo manifest check --game my-game --config /etc/peekaboo/peekaboo.toml \
+  --json path/to/game/peekaboo.json || check_status=$?
+if [ "$check_status" -eq 0 ] || [ "$check_status" -eq 3 ]; then
+  peekaboo manifest add --game my-game --config /etc/peekaboo/peekaboo.toml \
+    path/to/game/peekaboo.json
+fi
+
+# Under Docker the manifest is on the host; pipe it through stdin instead.
+docker compose exec -T peekaboo peekaboo manifest check \
+  --game my-game --json - < path/to/game/peekaboo.json
+
+# 3. Ship the game build only after its manifest is registered.
+```
 
 ### 3.1 Service binary (unprivileged)
 
@@ -191,16 +217,23 @@ sudo deploy/install.sh --bins /path/to/new/bin --tailscale-host <existing-host> 
 ```
 
 The installer is intended to be idempotent, keeps existing config unless explicitly told to
-rewrite roles, and does not rewrite an existing Caddyfile. If only adapters changed, re-running the
-installer regenerates the helper `ReadWritePaths` drop-in; for adapter file syntax and probe
-changes see [reference/helper.md](../reference/helper.md).
+rewrite roles, never overwrites `/etc/peekaboo-backup-hook.conf`, and does not rewrite an existing
+Caddyfile. It installs the backup copy hook units and timer (disabled); an existing enabled timer
+stays as it is. If only adapters changed, re-running the installer regenerates the helper
+`ReadWritePaths` drop-in; for adapter file syntax and probe changes see
+[reference/helper.md](../reference/helper.md).
 
 ### 3.3 Addon in a game
 
-The addon is vendored into each game repository, not loaded from Peekaboo. In the game repo:
+The addon is vendored into each game repository, not loaded from Peekaboo. Version `0.2.0` is the
+first release; read [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) for
+breaking changes and the service version each addon version needs. In the game repo:
 
-1. Replace `addons/peekaboo/` with the new copy from the Peekaboo checkout (do not merge old and
-   new files by hand).
+1. Download `peekaboo-addon-<version>.zip` from the matching Peekaboo release and extract it into
+   the project root (`unzip peekaboo-addon-0.2.0.zip -d .`), or run
+   `scripts/fetch-addon.sh --channel latest --out .`; both create `addons/peekaboo/`. Replace the
+   whole folder (do not merge old and new files by hand). Contributors working from a checkout
+   can copy `addons/peekaboo/` instead. See [reference/addon.md](../reference/addon.md).
 2. Let Godot rebuild the global class cache, especially for headless runs:
 
    ```sh
@@ -210,8 +243,9 @@ The addon is vendored into each game repository, not loaded from Peekaboo. In th
 3. Read the new `reference/api-gdscript.md` and manifest notes for any changed signatures. Public
    helpers are stable within `peekaboo.v1`, but optional fields may be added.
 4. Run the game against a staging or dev Peekaboo, check `LiveOps.status()` (`configured`,
-   `state == "ready"`, `capabilities`, `noops`, `handlers`), and watch for `push_warning("Peekaboo:
-   …")` lines.
+   `state == "ready"`, `addon_version`, `addon_commit`, `capabilities`, `noops`, `handlers`), and
+   watch for `push_warning("Peekaboo: …")` lines. The dashboard's server details show the addon
+   version and short commit once the service is 0.2.0 or newer.
 5. Deploy the game build. On reconnect the server declares its manifest as usual.
 
 Client builds also contain the addon. Their local files under `user://peekaboo/<game_id>/`
@@ -229,6 +263,39 @@ and a browser session must fetch `/api/v1/me` again for the new role. Never edit
 database by hand during an upgrade.
 
 ---
+
+### Docker Compose automatic updates
+
+The Docker Compose install can use `deploy/docker/peekaboo-update` with its daily systemd timer.
+It follows `PEEKABOO_CHANNEL` in `.env` and writes the verified image digest to
+`PEEKABOO_IMAGE`. Live servers should follow `latest`; use `edge` only on test servers. `latest`
+(image and GitHub release) moves only for the highest full release, never for a pre-release or an
+older release line; pre-release tags publish versioned tags and a pre-release GitHub release
+only. Before switching it takes and verifies a pre-update backup with the old image,
+compares `database_version`, and checks that the new version stays healthy. A failed update is
+rolled back, restoring the backup only when the database version changed; restoring loses data
+written after the snapshot. A rollback that fails is reported as `rollback_failed` and names the
+backup file. A manual `PEEKABOO_IMAGE` pin or an empty `PEEKABOO_CHANNEL` disables automatic
+updates; source builds are not updated automatically. Installation, status file and exit codes
+are in [docker.md](docker.md#automatic-updates).
+
+### Docker host tools
+
+On a Docker host without the native Peekaboo service, update `peekaboo-ctl`, the helper and
+release units, the updater and installed deploy assets to a release with
+`sudo peekaboo-update-host-tools VERSION` (from a checkout: `sudo deploy/update-host-tools.sh VERSION`).
+The download is verified against the release `SHA256SUMS` before anything changes. Configuration
+(`/etc/peekaboo*`, `/etc/peekaboo-update.conf`, `/etc/peekaboo-backup-hook.conf`) and releases and
+holds (`/var/lib/peekaboo-releases`) are never touched, and no game is restarted. The backup copy
+hook files are updated only where the hook is already installed, and its timer is never enabled by
+an update. A host whose tools predate the backup copy hook needs the installer run again to gain
+it; `/etc/peekaboo-backup-hook.conf` is never overwritten. A changed `peekaboo-ctl` may restart
+`peekaboo-ctl@main.service`; an action in flight is interrupted and recovered by the release tick
+timer. Use `--dry-run` to verify and print changes only. See [docker-host.md](docker-host.md#updating-host-tools).
+
+Unknown keys in `peekaboo.toml` are now rejected instead of ignored, so run
+`peekaboo serve --help` or the service once after editing the config: a typo such as `webhook_urll` fails
+startup with the key name instead of silently disabling the setting. Check custom configs before upgrading.
 
 ## 4. Rolling manifest changes
 
@@ -383,7 +450,8 @@ not the first time restore is exercised.
 - [ ] Change list reviewed; service/helper/addon/manifest impact classified.
 - [ ] `make build`, `make test`, `make conformance` pass on the build host.
 - [ ] `peekaboo backup` taken and `peekaboo backup verify` reports `"ok": true`; archive copied
-      off-box if the change is large.
+      off-box (the optional backup copy hook in [backups.md](backups.md#off-site-copies) does this
+      hourly when enabled) if the change is large.
 - [ ] `peekaboo.prev`, `peekaboo.toml.prev`, `roles.toml.prev` kept.
 - [ ] New service binary installed atomically and restarted; `/healthz` is 200; log shows no
       migration or startup error.

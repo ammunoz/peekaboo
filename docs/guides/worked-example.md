@@ -19,9 +19,13 @@ row exists).
 
 ```sh
 bin/peekaboo game add --id orbital-arena --name "Orbital Arena" --config peekaboo.toml
-bin/peekaboo server add --game orbital-arena --id prod --kind dedicated \
+bin/peekaboo server add --game orbital-arena --id prod --kind dedicated --if-missing \
   --key-out keys/orbital-arena.prod.json --config peekaboo.toml
 ```
+
+`--if-missing` lets you re-run the setup: if the server already exists with the same kind, the
+command exits 0 without changing or printing its key. Use `server rotate-key` to replace a lost
+key; see [cli.md](../reference/cli.md#peekaboo-server-rotate-key).
 
 Start with a small manifest in the game project:
 

@@ -34,6 +34,8 @@ peekaboo-ctl adapter test GAME SERVER [--adapters-dir DIR]
 peekaboo-ctl hold set   --game G --server S [--reason TEXT] [--adapters-dir DIR]
 peekaboo-ctl hold clear --game G --server S [--adapters-dir DIR]
 peekaboo-ctl hold status --game G --server S [--adapters-dir DIR]
+peekaboo-ctl version [--json]
+peekaboo-ctl release VERB --game G --server S [options]    (see releases.md)
 ```
 
 Defaults: `--adapters-dir /etc/peekaboo/adapters.d`, `--socket /run/peekaboo-ctl/control.sock`.
@@ -45,12 +47,15 @@ Defaults: `--adapters-dir /etc/peekaboo/adapters.d`, `--socket /run/peekaboo-ctl
   the parsed probe JSON. It never runs mutating actions.
 - `hold set|clear|status` work directly on the adapter's `hold_file` and `native_lock` without the
   daemon (and without root when the paths are writable by the caller). `status` prints
-  `{"game_id":...,"server_id":...,"hold_supported":bool,"hold":true|false|null}`; `set`/`clear`
-  fail if the adapter has no hold support.
+  `{"game_id":...,"server_id":...,"hold_supported":bool,"hold":true|false|null}` plus, when
+  readable from the hold file, `hold_actor`, `hold_reason` and `hold_at` (Unix milliseconds).
+  If the hold folder is not visible it prints `"hold_unknown":true` and `hold:null` rather than
+  claiming the hold is off. `set`/`clear` fail if the adapter has no hold support.
 
 All of the above are testable without root using temp directories and fake adapter TOMLs pointing
-at test executables (e.g. `/bin/true`, `/bin/echo`, scripts in a temp dir). Ownership checks use
-the effective uid when not running as root; as root, adapter files must be root-owned.
+at test executables (e.g. `/bin/true`, `/bin/echo`, scripts in a temp dir). Ownership checks
+accept root-owned files, or the effective uid when not running as root; as root, adapter files
+must be root-owned.
 
 ## Adapter TOML
 
@@ -85,14 +90,19 @@ is configured at `[adapter].probe`; `hold_set`/`hold_clear` are built in when bo
 and `native_lock` are set. Unknown keys and unknown action tables are rejected. Missing actions
 simply do not exist (capabilities are `false`; requests naming them are refused).
 
-Validation rules (`adapter add` and every load):
+Validation rules (`adapter add`, helper loads and every load):
 
-- Adapter file: regular file, not a symlink, owned by root (when running as root) or by the
-  effective uid (tests/dev), not group- or other-writable.
+- Adapter file: regular file, not a symlink, at most 256 KiB, owned by root or (when not
+  running as root) by the effective uid, not group- or other-writable. When running as root only
+  root-owned files are accepted.
 - `game_id` matches `^[a-z][a-z0-9-]{1,31}$`; `server_id` matches `^[A-Za-z0-9_-]{1,64}$`.
 - Every `argv` is a non-empty array executed directly with `os/exec` (**no shell**). `argv[0]`
-  must be an absolute path to an existing regular executable that is not group- or world-writable. Other
-  elements are passed as arguments (they may be flags such as `--rollback`).
+  must be an absolute path to a regular executable that is not group- or world-writable; the
+  helper, `peekaboo-ctl adapter add/test` and CLI tooling also require that it exists on disk.
+  The `peekaboo` service in a container checks only the syntax and adapter-file trust: the host
+  command paths are intentionally not present in its filesystem, and the helper checks them
+  again before running anything. Other elements are passed as arguments (they may be flags such
+  as `--rollback`).
 - `probe`, `hold_file`, `native_lock` and `writable_paths` are absolute paths, contain no `..`,
   and must not point into `/dev` or at a device node. `hold_file` and `native_lock` must be set
   together (or both absent).
@@ -111,6 +121,7 @@ The probe command prints one JSON object on stdout (at most 64 KiB):
 | `unit` | Service/unit state (e.g. `active`, `inactive`, `failed`) |
 | `version` | Currently deployed version |
 | `drained` | Whether the game server reports no active sessions / safe to restart |
+| `draining` | Optional boolean: whether the game server is draining; absent means not reported |
 | `pending` | Any pending release content: `null`/empty string/empty array/empty object means none |
 | `previous` | Previous version (for rollback) |
 | `detail` | Free-form detail for the UI |
@@ -124,11 +135,17 @@ Any automated deploy process for the game is expected to take an exclusive `floc
 applying while `hold_file` exists. The helper honours the same lock:
 
 - `hold_set` opens `native_lock`, takes an exclusive blocking `flock`, creates `hold_file` (JSON
-  with actor/reason/time), and releases the lock.
+  with `actor`, `reason` and `at` Unix milliseconds), and releases the lock.
 - `hold_clear` takes the same lock and removes `hold_file` (missing file is treated as already
   cleared).
 - Both are idempotent. If the adapter has no `hold_file`/`native_lock`, both are unsupported
   (`hold_unsupported`).
+- The read-only helper action `status` reports the current hold without taking the lock or
+  creating or changing any file. The service uses it for the Operations screen and action
+  previews, so a containerized service does not need the host hold folder mounted. If the
+  helper is older and answers `unknown_action`, the service falls back to a local check; when
+  the hold folder is not visible there it reports the hold as unknown rather than off (preview
+  blocker `hold_unknown`).
 
 The hold file persists across reboot. Typical operator sequence: hold → drain (game command) →
 act → probe → resume (only with nothing pending) → clear hold. Without hold support the UI warns
@@ -146,7 +163,7 @@ data rejected; read/write deadline 5 seconds. Request schema is
 ```
 
 `action` is one of `restart`, `apply_pending`, `rollback`, `discard_pending`, `logs`, `probe`,
-`hold_set`, `hold_clear`. No paths, units, commands or argv can be sent.
+`hold_set`, `hold_clear`, `status`. No paths, units, commands or argv can be sent.
 
 Response:
 
@@ -155,9 +172,15 @@ Response:
  "result":{"exit_code":0,"stdout":"","stderr":"","truncated":false,"duration_ms":42}}
 ```
 
+For `status`, `ok` is `true` and `result` is
+`{"duration_ms":0,"hold":true|false|null,"hold_supported":bool}`; when a hold file is present
+and readable it also includes `hold_actor`, `hold_reason` and `hold_at`. If the hold folder is
+not visible it includes `"hold_unknown":true` and `hold:null`. An adapter without hold support
+returns `"hold_supported":false` and no `hold` value. `status` never changes hold or lock files.
+
 On failure `ok` is `false` with `error` (code), `message`, optional `blockers` and optional
 `result` (captured output/exit code). Error codes include `invalid_request`, `request_too_large`,
-`unknown_action`, `forbidden`, `adapter_not_found`, `adapter_invalid`, `unsupported_action`,
+`unknown_action`, `forbidden`, `adapter_not_found`, `adapter_untrusted`, `adapter_invalid`, `unsupported_action`,
 `hold_unsupported`, `preconditions_failed` (with `blockers`: `unsupported`, `hold_unsupported`,
 `hold_not_set`, `probe_required`, `pending`, `not_drained`, `force_not_allowed`), `rate_limited`,
 `timeout`, `exec_failed`, `probe_failed`, `hold_failed`, `audit_failed`, `internal_error`.
@@ -195,6 +218,16 @@ the action is refused with `audit_failed` and nothing is executed.
 Docker-hosted game servers work the same way by configuring fixed `docker` commands in the
 adapter TOML. This gives the helper root-equivalent reach (e.g. through the Docker socket);
 adapter files are therefore root-owned and only root/administrators can register them.
+
+When Peekaboo itself runs under Docker Compose, enable the optional
+`docker-compose.helper.yml` override (see [docker.md](../guides/docker.md#dashboard-controls-with-docker-host-tools)).
+It runs the service as image uid/gid `10001`, mounts the helper socket folder
+`/run/peekaboo-ctl`, the adapter folder `/etc/peekaboo/adapters.d` and the updater status folder
+`/var/lib/peekaboo-update` read-only, and never mounts the Docker socket. The helper allows uid
+`10001` and its socket group must be gid `10001` (the defaults of
+`deploy/install-docker-host.sh --helper-user 10001`). Game containers and their run folders use
+`--game-user` (default `10002`). Do not remap the service user: root-owned adapter and upgrade
+files would look foreign, and the socket and allowed-uid checks would no longer match.
 
 
 **Network:** the helper unit allows only `AF_UNIX` (no IP sockets). Adapter commands and probes must be local operations; a probe that needs HTTP or another TCP connection will fail. Use files, Unix sockets or local tools instead.

@@ -42,6 +42,34 @@ section. Error capture uses Godot's `Logger` (`OS.add_logger`, 4.5+) with a
 mutex-protected ring; callbacks never print. Unclean exits are inferred from a
 missing clean-exit marker and are reported as `unclean_exit`, never as a crash.
 
+### Redaction and server error filters
+
+`LiveOps.redact(value)` remembers literal strings to replace with `[redacted]`.
+Longer values are replaced before shorter ones, so redacting `abc` after
+`abcdef` cannot leave `def` behind. The client keeps up to 64 values and scrubs
+breadcrumbs, error reports and telemetry before sending (including the
+serialised body, so values containing JSON-escaped characters such as quotes,
+backslashes or newlines are caught too). The server keeps up to 1024 values
+(oldest dropped first) and scrubs captured server error messages, code,
+function, file and stack lines, including errors already queued, in retry
+batches or in flight. On a server, `redact()` covers **error reports only**; it
+does not scrub events, room fields, gauges or commands. Stack lines are cut to
+512 characters only after scrubbing, so a secret crossing that point is still
+removed, and filter output strings use the existing wire limits.
+
+`install_server({..., "error_filter": callable})` optionally filters server
+errors on the main thread after the first scrub. The callable receives a copy of
+the scrubbed error dictionary and must return a dictionary with a non-empty
+string `message`; unknown keys and wrong types are dropped, then the result is
+scrubbed again, truncated and queued. Any other result (including `null` or a
+typed function that fails and returns `{}`) drops the error. If the option is
+present but not a valid Callable, or the callable becomes invalid later (for
+example its object is freed), every error is dropped with one warning; errors
+are never sent unfiltered. Engine errors raised while the filter runs are
+ignored by the log sink and counted in `status().error_filter_errors`, while
+`status().error_filter_dropped` counts dropped errors, so a failing filter
+cannot capture its own error and loop.
+
 ### Analytics (default set by the manifest)
 
 | Type | Data |
@@ -289,7 +317,10 @@ How records are stored:
 
 5. Call `LiveOps.redact("my-secret-token")` for any dynamic secret you might
    include in a message, and `LiveOps.flush()` when you want an immediate send
-   attempt. Each enabled class is queued only while that class is enabled.
+   attempt. Each enabled class is queued only while that class is enabled. On a
+   server, `redact()` covers error reports only, not events or room fields; use
+   an `error_filter` in `install_server()` if you need to transform or drop
+   server errors before they are queued.
 
 6. For diagnostics in release builds, enable call-stack capture:
    `debug/settings/gdscript/always_track_call_stacks=true`.

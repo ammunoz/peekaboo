@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref_type == 'tag' && 'tags' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -92,13 +92,22 @@ jobs:
           godot --version
       - run: make test-godot conformance
 
+  update-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: make test-update-docker
+
   image:
-    needs: [lint, race, godot]
+    needs: [lint, race, godot, update-test]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
+    outputs:
+      is_latest: ${{ steps.release-gate.outputs.is_latest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +115,9 @@ jobs:
       - name: Check release tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: make release-check TAG="$GITHUB_REF_NAME"
+      - name: Check release channel
+        id: release-gate
+        run: ./scripts/release-gate.sh
       - run: make image-test
       - name: Compute version
         id: version
@@ -125,6 +137,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check main tip for edge tag
+        id: edge
+        if: github.ref == 'refs/heads/main'
+        run: |
+          # Fail closed: only move edge when this commit is still the tip of main.
+          tip=$(git ls-remote origin refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}' || true)
+          if [ -n "$tip" ] && [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -132,11 +155,12 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.release-gate.outputs.is_latest == 'true' }}
+            type=raw,value=latest,enable=${{ steps.release-gate.outputs.is_latest == 'true' }}
+            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' && steps.edge.outputs.current == 'true' }}
             type=sha,format=short,enable=${{ github.ref == 'refs/heads/main' }}
           flavor: |
-            latest=auto
+            latest=false
       - name: Build and push image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -152,6 +176,90 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  addon:
+    needs: [image]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: make release-check TAG="$GITHUB_REF_NAME"
+      - name: Install oras
+        env:
+          ORAS_VERSION: 1.5.0
+          ORAS_SHA256: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+        run: |
+          curl -fsSL -o /tmp/oras.tar.gz \
+            "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+          echo "${ORAS_SHA256}  /tmp/oras.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/oras
+          tar -xzf /tmp/oras.tar.gz -C /tmp/oras oras
+          sudo install -m 0755 /tmp/oras/oras /usr/local/bin/oras
+          oras version
+      - name: Compute version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(git describe --tags --always --dirty | sed 's/^v//')"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Build addon archive
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make addon-archive VERSION="$VERSION"
+      - name: Compute addon tags
+        id: tags
+        env:
+          IS_LATEST: ${{ needs.image.outputs.is_latest }}
+        run: |
+          tags=()
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            tags+=("${version}")
+            if [ "${IS_LATEST}" = "true" ]; then
+              tags+=("${version%.*}" "latest")
+            fi
+          else
+            tags+=("sha-${GITHUB_SHA:0:7}")
+            tip=$(git ls-remote origin refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}' || true)
+            if [ -n "$tip" ] && [ "$tip" = "${GITHUB_SHA}" ]; then
+              tags+=("edge")
+            fi
+          fi
+          tags_csv="$(IFS=,; echo "${tags[*]}")"
+          echo "list=${tags_csv}" >> "$GITHUB_OUTPUT"
+      - name: Push addon artifact
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAGS: ${{ steps.tags.outputs.list }}
+          COMMIT: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          owner="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/peekaboo-addon"
+          zip_path="dist/peekaboo-addon-${VERSION}.zip"
+          sha256="$(awk '{print $1}' "${zip_path}.sha256")"
+          printf '%s\n' "${GH_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          oras push \
+            --artifact-type application/vnd.peekaboo.addon.zip \
+            --annotation "org.opencontainers.image.title=peekaboo-addon-${VERSION}.zip" \
+            --annotation "org.opencontainers.image.version=${VERSION}" \
+            --annotation "org.opencontainers.image.revision=${COMMIT}" \
+            --annotation "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --annotation "org.peekaboo.addon.sha256=${sha256}" \
+            "${image}:${TAGS}" \
+            "${zip_path}:application/zip" \
+            "${zip_path}.sha256:application/vnd.peekaboo.addon.sha256"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -182,17 +290,4 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          version="${tag#v}"
-          assets=(
-            dist/SHA256SUMS
-            "dist/peekaboo-${version}-linux-amd64.tar.gz"
-            "dist/peekaboo-${version}-linux-arm64.tar.gz"
-            "dist/peekaboo-addon-${version}.zip"
-          )
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "${assets[@]}" --clobber
-          else
-            gh release create "$tag" "${assets[@]}" --verify-tag --generate-notes
-          fi
+        run: ./scripts/publish-release.sh "$GITHUB_REF_NAME" "${{ needs.image.outputs.is_latest }}"

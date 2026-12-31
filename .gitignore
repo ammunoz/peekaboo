@@ -10,3 +10,6 @@ node_modules/
 tests/godot/addons/peekaboo/
 examples/minimal-game/addons/
 examples/minimal-game/.godot/
+
+__pycache__/
+*.pyc

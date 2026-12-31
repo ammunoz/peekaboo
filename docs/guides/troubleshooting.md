@@ -28,7 +28,10 @@ manifest. Check in this order:
 1. **Was the server provisioned?** `bin/peekaboo list-servers --config …` (or
    `list-servers --game G`). No row → run `peekaboo server add --game G --id S --kind dedicated
    --key-out FILE`. `server add` needs the game row (`game add`) and a valid server id (no
-   whitespace, ≤ 64 chars).
+   whitespace, ≤ 64 chars). A setup script can add `--if-missing`: an existing server of the same
+   kind exits 0 without printing or changing its key. If the key file was lost, run
+   `peekaboo server rotate-key --game G --id S --key-out FILE`, deploy the file and restart the
+   game (see [cli.md](../reference/cli.md#peekaboo-server-rotate-key)).
 2. **Is the addon actually configured?** Call `LiveOps.status()` in the game and log it. If
    `configured` is false the addon is inert. Requirements: `game_id`, `server_id`, a readable key
    file with non-empty `key_id` and a 32-byte base64url `secret`. A missing or malformed key logs
@@ -117,7 +120,9 @@ Other manifest pitfalls that are not validation errors:
   rejected. Check `status().schema_hash` is non-empty after `ready` and that the server's
   `manifest_hash` in `/servers` equals the hash printed by `manifest add`.
 - **Server row lacks the game**: over the socket a valid manifest auto-creates the game row, but
-  `server add` requires the game to exist first. Create the game with `game add`.
+  `server add` requires the game to exist first. Create the game with `game add`. Re-running
+  `server add` for an existing server fails unless you pass `--if-missing` (or use `rotate-key`
+  to replace the key).
 
 ## 3. "Commands are greyed out / unavailable / not listed"
 
@@ -311,13 +316,21 @@ must reach the `peekaboo-ctl` socket.
 - `409 adapter_not_registered`: no `<adapters-dir>/<game>.<server>.toml` (default adapters dir
   `/etc/peekaboo/adapters.d`). Register with `sudo peekaboo-ctl adapter add FILE`; the file name
   must be `<game_id>.<server_id>.toml` and the contents must match.
+- `409 adapter_untrusted`: the adapter file exists but failed the trust check. The message names
+  the path, owner uid and mode: it must be a regular file (not a symlink), owned by root (or by
+  the effective uid when not running as root), and not group/other writable. Fix ownership or
+  mode and retry; the helper answers `adapter_untrusted` for the same reason.
+- `409 adapter_invalid`: the adapter file exists and is trusted but failed validation or TOML
+  parsing; the message includes the reason. The helper answers `adapter_invalid` for the same
+  reason. `peekaboo-ctl adapter test GAME SERVER` validates the file and runs only its probe.
 - `409 not_dedicated`: the server row was created with `--kind client`. Only dedicated servers
   are eligible for ops (client rows have no liveness/ops).
 - Adapter validation failures: must be a regular file (not symlink), owned by root (or by the
-  effective uid when not running as root), not group/other writable; `argv` non-empty with an
-  absolute existing non-world-writable executable as `argv[0]`; no shell; absolute paths without
-  `..`; `hold_file` and `native_lock` together or neither; durations like `45s`, `2m`.
-  `peekaboo-ctl adapter test GAME SERVER` runs only the probe and prints parsed probe JSON.
+  effective uid when not running as root), not group/other writable, at most 256 KiB; `argv`
+  non-empty with an absolute existing non-world-writable executable as `argv[0]`; no shell;
+  absolute paths without `..`; `hold_file` and `native_lock` together or neither; durations like
+  `45s`, `2m`. `peekaboo-ctl adapter test GAME SERVER` runs only the probe and prints parsed
+  probe JSON.
 - Action failures: `409 preconditions_failed` with `blockers` (`unsupported`,
   `hold_unsupported`, `hold_not_set`, `probe_required`, `pending`, `not_drained`,
   `force_not_allowed`, `probe_failed`) — read the blocker: e.g. `hold_not_set` means set the hold
@@ -335,8 +348,10 @@ must reach the `peekaboo-ctl` socket.
   re-run `deploy/install.sh` so the unit drop-in grants write access. Docker-hosted servers work
   via fixed `docker` argv; adapter files are root-equivalent configuration.
 - In the browser UI, `/nav` lists `operations` only for operator/owner on a game with a dedicated
-  server that has a registered adapter. Without a registered adapter (or when the helper socket is
-  unavailable) the Operations screen shows "Helper unavailable" and its actions are disabled.
+  server that has an adapter file, even when that file fails to load so the screen can show the
+  `adapter_untrusted` / `adapter_invalid` reason. Without an adapter file the screen is hidden.
+  When only the helper socket is unavailable the Operations screen shows "Helper unavailable" and
+  its actions are disabled.
 
 ## 8. Client telemetry returns 4xx/5xx (or records are missing)
 

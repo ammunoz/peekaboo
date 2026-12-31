@@ -49,6 +49,10 @@ packages; it configures Peekaboo and stops if a prerequisite is missing.
 | `/var/lib/peekaboo` | peekaboo 0700 | SQLite database (`peekaboo.db` + WAL) |
 | `/var/backups/peekaboo` | peekaboo 0700 | daily `VACUUM INTO` backups |
 | `/run/peekaboo-ctl` | root:peekaboo 0750 | helper socket directory (tmpfiles) |
+| `/usr/local/sbin/peekaboo-backup-hook` | root 0755 | off-site backup copy hook |
+| `/etc/peekaboo-backup-hook.conf` | root 0644 | hook config, created only when missing |
+| `/var/lib/peekaboo-backup-hook` | root 0700 | hook state directory (`state.json` is `0600`) |
+| `/var/lib/peekaboo-update/backup-hook.json` | root 0644 | last hook result, appears after the first run |
 
 `peekaboo.toml` and `roles.toml` are readable by the service user through the
 `peekaboo` group (0640), editable only by root, and readable by no other local
@@ -63,7 +67,7 @@ game server; starting a game never starts Peekaboo. It does require
 
 ### Release assets
 
-Each `vX.Y.Z` release publishes:
+Each `vX.Y.Z` release tag, including a pre-release such as `vX.Y.Z-rc1`, publishes:
 
 - `peekaboo-<version>-linux-amd64.tar.gz` and
   `peekaboo-<version>-linux-arm64.tar.gz`. Each extracts to one top-level
@@ -74,7 +78,9 @@ Each `vX.Y.Z` release publishes:
 - `SHA256SUMS` covering the three archives.
 
 The container image is published as `ghcr.io/ammunoz/peekaboo` for `amd64` and `arm64`, tagged
-`X.Y.Z`, `X.Y` and `latest`; see [docker.md](docker.md#3-install).
+`X.Y.Z` (plus the pre-release suffix for a pre-release tag). The `X.Y` and `latest` tags and the
+GitHub release marked latest move only for the highest full release; see
+[docker.md](docker.md#3-install).
 
 To build the same files locally (including the addon zip), run `make dist` on a
 build machine or on the VPS. It writes them to `dist/`.
@@ -112,7 +118,9 @@ units, adapters or binaries):
    with `tailscale_host` set to `--tailscale-host` (an existing file is kept).
    Writes `/etc/peekaboo/roles.toml` when `--admin` is given; otherwise keeps
    an existing file, or writes a comment-only default-deny file.
-5. Installs the units, substitutes the numeric `peekaboo` uid into
+5. Installs the units, including `peekaboo-backup-hook.service` and
+   `peekaboo-backup-hook.timer` (installed but not enabled) and the hook script and
+   config (created only when missing), substitutes the numeric `peekaboo` uid into
    `peekaboo-ctl@.service`, and writes
    `/etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf` with
    `/run/peekaboo-ctl` plus every adapter's `hold_file`/`native_lock` directory
@@ -141,7 +149,8 @@ units, adapters or binaries):
    `tailscale serve --bg --https=8443 http://127.0.0.1:8787`. Without an auth
    key file it only prints those two commands.
 9. Enables and starts `peekaboo-firewall.service`, `peekaboo.service`,
-   `peekaboo-ctl.socket`, `peekaboo-backup.timer` and Caddy. Because
+   `peekaboo-ctl.socket`, `peekaboo-backup.timer` and Caddy. `peekaboo-backup-hook.timer` is
+   optional and stays disabled until you configure and enable it. Because
    `peekaboo.service` has `Requires=peekaboo-firewall.service`, stopping the
    firewall unit stops Peekaboo; restarting it can briefly restart the dashboard.
 10. Verifies the admin guard: root (Tailscale Serve) must be able to connect
@@ -350,7 +359,7 @@ $PB game add --config "$CFG" --id example-game --name "Example Game"
 
 # 2. Create a dedicated server and write its key file (printed once).
 $PB server add --config "$CFG" --game example-game --id prod --kind dedicated \
-  --key-out /tmp/example-game.prod.json
+  --if-missing --key-out /tmp/example-game.prod.json
 sudo install -d -o root -g root -m 0700 /etc/peekaboo/keys
 sudo install -o root -g root -m 0600 /tmp/example-game.prod.json \
   /etc/peekaboo/keys/example-game.prod.json
@@ -364,9 +373,19 @@ $PB manifest add --config "$CFG" --game example-game /path/to/peekaboo.json
 (scoring definitions are immutable once registered) and marks connected servers
 of that game as drifted until they reconnect with the new manifest.
 
-The key file is JSON with `key_id` and `secret`; it is the only copy printed by
-`server add` (the secret is also stored in the database, but keep the file
-safe). Hand it to the game's systemd unit as a credential rather than putting
+`--if-missing` makes a setup script repeatable: if the server already exists
+with the same kind, `server add` exits 0 without changing or printing its key
+and restores missing default alert rules; the `--key-out` file is not rewritten.
+Without the flag a duplicate `server add` fails. The key file is JSON with
+`key_id` and `secret`; it is the only copy printed by `server add` (the secret
+is also stored in the database, but keep the file safe).
+
+If the key file or secret is lost, rotate it with
+`$PB server rotate-key --config "$CFG" --game example-game --id prod --key-out FILE`.
+The new key works on the next connection; an already connected server keeps
+its connection until it reconnects, then the old key fails. Deploy the new key
+file and restart the game (see [cli.md](../reference/cli.md#peekaboo-server-rotate-key)).
+Hand the key file to the game's systemd unit as a credential rather than putting
 it in the game repo, `Environment=` or world-readable files:
 
 ```ini
@@ -560,8 +579,14 @@ the alert fire only when the server has been `down` for 30 s.
   daily (with `Persistent=true`) as user `peekaboo`:
   `peekaboo backup --config /etc/peekaboo/peekaboo.toml`. Backups use
   `VACUUM INTO`, run an integrity check, and rotate `keep_daily` (default 14)
-  copies in `/var/backups/peekaboo`. Off-box copies are the operator's job
-  (rsync/pull from the VPS); the backup directory is `peekaboo` 0700.
+  copies in `/var/backups/peekaboo`. The backup directory is `peekaboo` 0700.
+- **Off-site copies:** the installer also adds the optional
+  `peekaboo-backup-hook.timer` (disabled by default) and
+  `/etc/peekaboo-backup-hook.conf`. Configure `HOOK` and enable the timer to copy
+  new archives off the host hourly; see
+  [backups.md](backups.md#off-site-copies) for the config, hook behaviour and an
+  encrypted-destination example. Archives hold server keys and feedback text
+  until rotation; gzip/zstd is not encryption.
 
   > The backup timer runs `peekaboo backup` daily as user `peekaboo` and keeps the newest
   > copies per `[backup] keep_daily`. Check the first run with
@@ -705,6 +730,10 @@ OS page cache.
 - Units: `systemctl status peekaboo.service peekaboo-ctl.socket peekaboo-backup.timer`,
   `systemctl cat 'peekaboo-ctl@main.service'`.
 - Health: `sudo curl -sS http://127.0.0.1:8787/healthz`; `ss -ltnp | grep -E '8787|8788|8789'`.
+- Server connection: `sudo -u peekaboo /opt/peekaboo/bin/peekaboo server status
+  --config /etc/peekaboo/peekaboo.toml --game GAME --id SERVER` (add `--json` for
+  machine output; exit `0` connected, `3` not connected, `4` service not running, `1`
+  could not check).
 - A game project: `peekaboo doctor --project /path/to/game --key /path/to/key.json --service-url http://127.0.0.1:8787`
   checks manifest validity, key file correctness and service reachability.
 - Tailscale: `tailscale status`, `tailscale serve status`, `tailscale funnel status`
@@ -735,7 +764,9 @@ sudo deploy/uninstall.sh           # keeps /etc/peekaboo, /var/lib/peekaboo, bac
 sudo deploy/uninstall.sh --purge   # also removes config, data, backups, user/group
 ```
 
-`uninstall.sh` stops/disables the units, removes the binaries, units, tmpfiles,
-nftables file/table and Caddy fragment (and the Caddyfile only if the installer
-created it), and leaves an existing Caddyfile and Tailscale Serve in place; use
-`tailscale serve reset` to remove the Serve configuration.
+`uninstall.sh` stops/disables the units (including the backup copy hook timer),
+removes the binaries, hook script and units, `/var/lib/peekaboo-update/backup-hook.json`
+and the hook state folder, tmpfiles, nftables file/table and Caddy fragment (and the
+Caddyfile only if the installer created it), and leaves an existing Caddyfile and
+Tailscale Serve in place; `/etc/peekaboo-backup-hook.conf` is kept unless `--purge` is
+given. Use `tailscale serve reset` to remove the Serve configuration.

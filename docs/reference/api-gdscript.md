@@ -1,8 +1,10 @@
-# `LiveOps` GDScript API (addon `0.1.0`)
+# `LiveOps` GDScript API (addon `0.2.0`)
 
 The addon lives in `addons/peekaboo/` and exposes one static facade, `class_name LiveOps`,
-defined in `addons/peekaboo/live_ops.gd`. Install it by copying `addons/peekaboo/` into the game
-(as `res://addons/peekaboo/`). `make example-sync` does this for the example project.
+defined in `addons/peekaboo/live_ops.gd`. Install it by extracting the release zip into the game
+project (creating `res://addons/peekaboo/`), or by copying `addons/peekaboo/` from a checkout.
+`make example-sync` does the copy for the example project. See [addon.md](addon.md) for package
+and registry details.
 
 No autoload is required: `install_server()` / `install_client()` creates a single node named
 `LiveOps` under `/root`. You may also preload the script by path to avoid depending on the global
@@ -48,6 +50,7 @@ static func player_round(context: Dictionary, player_ref: String, info: Dictiona
 static func register_command(name: String, handler: Callable) -> Error
 static func unregister_command(name: String) -> void
 static func complete_command(command_id: String, result: Dictionary) -> void
+static func redact(value: String) -> void
 
 # Feedback helpers (client and server nodes; also inert without an installed node)
 static func feedback_shown(form_id: String, context: Dictionary = {}) -> String
@@ -75,8 +78,9 @@ Public constants: `DEFAULT_URL = "ws://127.0.0.1:8788/v1/server"`, `ENV_URL = "P
 `ENV_AUTH_KEY_FILE = "PEEKABOO_AUTH_KEY_FILE"`.
 
 `event()` is shared: on a client node it routes to `client_event()` (gameplay analytics); on a
-server node it routes to the custom-event module. All other helpers are role-specific and are a
-silent no-op when called on the wrong role or with nothing installed.
+server node it routes to the custom-event module. `redact()` works on both roles (with different
+caps and scope; see below). All other helpers are role-specific and are a silent no-op when called
+on the wrong role or with nothing installed.
 
 ---
 
@@ -103,6 +107,7 @@ or the key was missing.
 | `app_version` | String | project `application/config/version`, else `"0.0.0"` | Build identity reported in `hello`. |
 | `build_id` | String | `""` | Optional build identifier (commit, CI number). |
 | `capture_errors` | bool | `true` | Install the Godot 4.5+ `Logger` error sink. |
+| `error_filter` | Callable | unset (send all scrubbed errors) | Optional filter called on the main thread for each captured server error. It receives a copy of the scrubbed entry and must return a `Dictionary` with a non-empty String `message`; only known error keys with the right types are kept. Anything else (including a failed call returning `null` or `{}`) drops the error. If the option is present but not a valid Callable at install, or the Callable becomes invalid later (for example its object is freed), every error is dropped and one warning is logged. Never called from the Logger callback. |
 
 `configured` is true only when `game_id`, `server_id`, a readable key with non-empty `key_id` and
 a 32-byte secret are all present. The key file is read once at install; a missing file logs
@@ -170,7 +175,8 @@ Keys on the **server** node:
 | `url` | String | configured agent URL |
 | `endpoint` | String | `""` |
 | `game_id`, `server_id` | String | configured ids |
-| `addon_version` | String | `"0.1.0"` |
+| `addon_version` | String | `"0.2.0"` |
+| `addon_commit` | String | addon build commit from `core/build_info.gd`; `"dev"` in a working copy or tree archive, hex in a release zip. Sent as optional `hello.addon.commit` |
 | `schema_hash` | String | manifest hash received in `declarations_ok` (empty until ready) |
 | `capabilities` | Dictionary | negotiated wire capabilities `{name: version}` from `hello_ok` (for example `{"core":1,"events":1,"rooms":1,"rooms":…}`) |
 | `queued` | Dictionary | queued item counts per lane (events/errors/rooms/gauges) |
@@ -183,6 +189,9 @@ Keys on the **server** node:
 | `last_error` | String | last service `error` message or connection failure reason |
 | `last_close_code` | int | last WebSocket close code |
 | `handlers` | Array | registered command handler names |
+| `error_filter_dropped` | int | server errors dropped by `error_filter` (invalid result, invalid/freed Callable, or filter option not a valid Callable) |
+| `error_filter_errors` | int | engine errors raised while `error_filter` ran; they are ignored by the sink and counted here instead of being captured and filtered again |
+| `error_malformed` | int | entries dropped without `error_filter` because they were not a Dictionary or had no non-empty `message` |
 
 Keys on the **client** node:
 
@@ -194,7 +203,8 @@ Keys on the **client** node:
 | `url` | String | `""` |
 | `endpoint` | String | configured ingest endpoint |
 | `game_id`, `server_id` | String | game id; server id default `"client"` (changed by `set_server_id`) |
-| `addon_version` | String | `"0.1.0"` |
+| `addon_version` | String | `"0.2.0"` |
+| `addon_commit` | String | addon build commit from `core/build_info.gd` (`"dev"` outside a release zip) |
 | `schema_hash` | String | `""` |
 | `capabilities` | Dictionary | `{}` |
 | `queued` | Dictionary | `{"diagnostics": n, "analytics": n, "feedback": n, "total": n}` |
@@ -249,8 +259,11 @@ The client node has only `state_changed(state: String)` (emitted on `ready` and 
   frame delivered on another thread is parked and dispatched from `_process`. A handler must not
   block: finish immediately or return `{"pending": true}` and call `complete_command()` later.
 - Error capture (`OS.add_logger`/`Logger`, Godot 4.5+) callbacks may run on **any** thread; the
-  addon's log sink only appends to a bounded mutex-protected ring and never prints. You do not
-  call it directly.
+  addon's log sink only appends to a bounded mutex-protected ring and never prints. Scrubbing,
+  redaction and the `error_filter` run on the **main thread** when the sink is drained, never in
+  the Logger callback. While the filter runs, the sink ignores errors from that thread and counts
+  them in `status().error_filter_errors`, so a failing filter cannot capture its own error and
+  loop. You do not call the sink directly.
 - `install_*` may be called from `_ready()`: if the tree root is not ready yet the node is added
   with `call_deferred`. If `install_*` is called before any `SceneTree` exists, the node is created
   but processing stays disabled.
@@ -263,7 +276,7 @@ Nothing here throws or crashes when Peekaboo is not configured; every call has a
 
 | Situation | What happens |
 |---|---|
-| No node installed | Server helpers return immediately. `start_match` still returns an id: `info.match_id` if it is a valid opaque id, else a fresh random `"m_" + hex(8)`. `register_command` returns `ERR_UNAVAILABLE`. `status()` returns `{role:"", configured:false, state:"unconfigured", addon_version:"0.1.0", game_id:"", server_id:"", schema_hash:"", capabilities:{}, queued:{}, dropped:{total:0}, total_dropped:0, in_flight:0, last_error:"", noops:{}, url:"", endpoint:"", handlers:[]}`. `first_run_needed()` returns `false`. Client helpers return/do nothing. `node()` returns `null`. |
+| No node installed | Server helpers return immediately. `start_match` still returns an id: `info.match_id` if it is a valid opaque id, else a fresh random `"m_" + hex(8)`. `register_command` returns `ERR_UNAVAILABLE`. `status()` returns `{role:"", configured:false, state:"unconfigured", addon_version:"0.2.0", addon_commit:"dev", game_id:"", server_id:"", schema_hash:"", capabilities:{}, queued:{}, dropped:{total:0}, total_dropped:0, in_flight:0, last_error:"", noops:{}, url:"", endpoint:"", handlers:[], error_filter_dropped:0, error_filter_errors:0, error_malformed:0}` (a release zip reports its commit hash instead of `"dev"`). `first_run_needed()` returns `false`. Client helpers return/do nothing. `node()` returns `null`. |
 | Node installed but not `configured` | Server: state `unconfigured`; module calls see no negotiated capabilities and are counted no-ops in `status().noops` (e.g. `"rooms"`, `"gauges"`); nothing is queued or sent. `register_command` still stores handlers locally and returns `OK`/`ERR_ALREADY_EXISTS` as usual; they are reported at the next `hello`. Client: setup returns before creating consent/queue; all helpers are no-ops (`first_run_needed()` is `false`). |
 | Configured, not yet `ready` (connecting/backoff) | Server module calls are counted no-ops because `has_capability()` requires state `ready`; data is **not** buffered from before readiness except what was explicitly queued after ready. Call `install_server()` early and wait for `status().state == "ready"` before sending if you need the first events. Commands may be registered at any time. |
 | Service did not negotiate a capability | The wire capabilities the addon offers are `core, gauges, events, commands, error_capture, rooms, players, matches, scores, participation, feedback` (version 1). The service answers with the intersection; a call for a non-negotiated capability is a counted no-op (`status().noops[cap]++`). |
@@ -511,6 +524,19 @@ or `{"pending": true}` to defer. Semantics:
   view; the service handles retries (every 2 s, same `command_id`, incremented `attempt`), and
   marks `unconfirmed` on deadline or new `instance_id`.
 
+### Error redaction and filtering (server)
+
+- `redact(value: String)` — remember up to 1024 literal strings for the server node (oldest dropped
+  first; longer values are replaced before shorter ones). Every captured server error has its
+  message, code, function, file and stack lines scrubbed when accepted, and `redact()` also scrubs
+  errors already waiting in the queue, retry batches and in-flight batches. Stack lines are
+  truncated to 512 characters only after scrubbing, so a secret crossing that boundary is still
+  caught. Server errors are limited to 1024 bytes of message and 256 bytes of other string fields
+  (stack lines 512 characters, at most 24 frames). `redact()` on a server covers **error reports
+  only**; it does not scrub events, room state, gauges or command payloads. No-op for empty values.
+- `error_filter` (install option) runs after the first scrub and before truncation. Its returned
+  entry is reduced to the known error keys with valid types, scrubbed again, truncated and queued.
+
 Standard command argument schemas (validated by the service before sending): `kick` — scope
 player, moderator, args `{reason? string ≤120}`, target `player_ref` + optional `room_id`;
 `message` — server/room/player, moderator, args `{text string ≤200}`; `close_room` — room,
@@ -579,9 +605,12 @@ noted, but the facade discards it.
 - `set_server_id(server_id: String)` — name a provisioned server for subsequent client records
   (default `"client"`, stored under the auto-created `client` server unless the named server is
   already provisioned for the game). Empty string is ignored. No-op if unconfigured.
-- `redact(value: String)` — remember up to 64 literal strings; occurrences are scrubbed from
-  breadcrumb text, error messages/stacks and session data before queueing. No-op if unconfigured
-  or empty.
+- `redact(value: String)` — remember up to 64 literal strings (oldest dropped first; longer values
+  are replaced before shorter ones); occurrences are scrubbed from breadcrumb text, error
+  messages/stacks and session data before queueing, and from the serialised telemetry body at send
+  time (including JSON-escaped forms). On a client, redaction covers telemetry records it scrubs,
+  not every field elsewhere in the game; on a server, `redact()` covers error reports only, not
+  events or room fields. No-op if unconfigured or empty.
 - `forget_this_device()` — clear the local queue and breadcrumbs, save the old `install_id` in
   `delete.pending`, generate a new random `install_id`, reset the session and immediately pump a
   `{"schema":1,"op":"delete_install","game_id","install_id"}` deletion request. Deletion requests
@@ -636,7 +665,10 @@ the node as the first argument; use `LiveOps.*` unless you need that boolean.
 - **Godot 3.x**: unsupported (GDScript 2 syntax, typed signals and `WebSocketPeer` usage require
   Godot 4).
 
-`plugin.cfg` version is `0.1.0`; the addon reports `addon_version` in `status()` and `hello`.
+`plugin.cfg` version is `0.2.0`; the addon reports `addon_version` and `addon_commit` in `status()`
+and sends both in `hello.addon` (`hello.addon.commit` is optional and additive; older services
+ignore it). The commit is stamped into `core/build_info.gd` by `git archive`; outside a release
+zip it reads as `dev`.
 
 ---
 

@@ -96,7 +96,8 @@ Requires `viewer`.
   "release":{"manifest_hash":"sha256:...","app_version":"1.0.0","build_id":"abc","run_id":"i_...","server_id":"prod","started_at":0},
   "servers":[{
     "server_id":"prod","kind":"dedicated","health":"ok","connected":true,
-    "app_version":"1.0.0","build_id":"abc","manifest_hash":"sha256:...","drift":false,
+    "app_version":"1.0.0","build_id":"abc","addon_version":"0.2.0","addon_commit":"<40-hex>",
+    "manifest_hash":"sha256:...","drift":false,
     "run_id":"i_...","last_seen_at":0,"last_heartbeat":0,"gauges":{"rooms.open":3}
   }],
   "counts":{"runs_24h":3,"errors_24h":2,"open_errors":1},
@@ -142,12 +143,15 @@ Requires `viewer`.
   "capabilities":["core","gauges"],"manifest_capabilities":["rooms","players"],
   "manifest_hash":"sha256:...","current_manifest_hash":"sha256:...","drift":false,
   "run_id":"i_...","app_version":"1.0.0","build_id":"abc",
+  "addon_version":"0.2.0","addon_commit":"<40-hex>",
   "last_seen_at":0,"last_heartbeat":0,"gauges":{"rooms.open":3}
 }]}
 ```
 
 `capabilities` is the sorted list of negotiated protocol capabilities; `drift` is true when
-the server's manifest hash differs from current or the stored drift flag is set.
+the server's manifest hash differs from current or the stored drift flag is set. `addon_version`
+and `addon_commit` come from `hello.addon`; they are empty when an older addon omits them or the
+server has not sent `hello` yet.
 
 ## Module endpoints
 
@@ -590,6 +594,7 @@ such server is used. Response:
   "capabilities":{"restart":true,"apply_pending":false,"rollback":true,
                   "discard_pending":false,"logs":true,"probe":true,"hold":true},
   "hold":false,
+  "hold_unknown":false,
   "last_probe":{"at":1700000000000,"unit":"active","version":"1.2.3","drained":true,
                 "pending":null,"previous":"1.2.2","detail":""},
   "recent_jobs":[ /* job objects, newest first, max 20 */ ]
@@ -598,12 +603,18 @@ such server is used. Response:
 
 - `capabilities` comes only from the adapter config; missing actions are `false`.
 - `hold` is the current hold-file state (`true`/`false`), or `null` when the adapter does not
-  configure `hold_file` + `native_lock`.
+  configure `hold_file` + `native_lock` or the hold state cannot be read. It is read through
+  the helper's read-only `status` action when available, falling back to a local check for an
+  older helper that answers `unknown_action`. `hold_unknown:true` (with optional
+  `hold_error`) means the hold folder is not visible, so the state is unknown rather than off.
+  When a hold file is readable, `hold_actor`, `hold_reason` and `hold_at` (Unix ms) are also
+  returned.
 - `last_probe` is the cached probe summary (also refreshed by this GET via the helper when
   available), or `null`.
 - `helper_available` is `false` when the helper socket cannot be reached. This GET still returns
   `200` so the UI can show recent jobs and capabilities; action/preview requests return `503`.
-- Other errors: `409 adapter_not_registered`, `409 not_dedicated`, `404 not_found`.
+- Other errors: `409 adapter_not_registered`, `409 adapter_untrusted`, `409 adapter_invalid`,
+  `409 not_dedicated`, `404 not_found`.
 
 #### POST /api/v1/games/{g}/ops/preview
 
@@ -630,13 +641,14 @@ action). Body:
 }
 ```
 
-- Blocker codes: `unsupported`, `hold_unsupported`, `hold_not_set`, `probe_required`, `pending`,
-  `not_drained`, `force_not_allowed`, `probe_failed`.
+- Blocker codes: `unsupported`, `hold_unsupported`, `hold_not_set`, `hold_unknown`,
+  `probe_required`, `pending`, `not_drained`, `force_not_allowed`, `probe_failed`.
 - `requires_confirmation` is `"typed"` with `confirm_phrase` (upper-case action name) for
   `restart`, `rollback`, `apply_pending`, `discard_pending`, and `hold_clear` with `force:true`;
   otherwise `"none"` with `confirm_phrase:""`. `will` never contains argv or paths.
 - Errors: `400 invalid_action`, `400 invalid_server`, `400 invalid_body`, `404 not_found`,
-  `409 adapter_not_registered`, `409 not_dedicated`, `503 helper_unavailable`.
+  `409 adapter_not_registered`, `409 adapter_untrusted`, `409 adapter_invalid`,
+  `409 not_dedicated`, `503 helper_unavailable`.
 
 #### POST /api/v1/games/{g}/ops
 
@@ -657,8 +669,10 @@ Body:
   request returns the existing job with `"idempotent":true` and does not call the helper again.
 - Unknown action → `400 invalid_action`.
 - The server must be `dedicated` with a registered adapter (`409 not_dedicated` /
-  `409 adapter_not_registered`); an action not configured by the adapter → `409 preconditions_failed`
-  with blockers such as `["unsupported"]`.
+  `409 adapter_not_registered`; an existing adapter file that fails the trust check is
+  `409 adapter_untrusted`, and one that fails validation is `409 adapter_invalid`, both with the
+  reason in `message` but never the file contents); an action not configured by the adapter →
+  `409 preconditions_failed` with blockers such as `["unsupported"]`.
 - Each request creates an `ops_jobs` row (`pending` → `running` → `succeeded`/`failed`), invokes
   the helper synchronously with a bounded timeout, stores the result and audits the request and
   outcome. SSE topic `ops` is published on state changes.
@@ -681,6 +695,7 @@ Error responses:
 | 400 | `invalid_body`, `invalid_action`, `invalid_server`, `reason_required`, `invalid_reason`, `confirmation_required`, `invalid_idempotency_key` | Validation failure. |
 | 403 | `forbidden` | Role below `operator`. |
 | 404 | `not_found` | Unknown game/server or no grant. |
+| 409 | `adapter_not_registered`, `adapter_untrusted`, `adapter_invalid`, `not_dedicated` | No adapter file exists, or it failed the trust or validation check (message gives the reason). |
 | 409 | `{"error":"preconditions_failed","blockers":[...],"message":"...","job_id":"...","job":{...}}` | Helper preconditions failed (pending release, not drained, hold not set, probe required, force not allowed…) or action unavailable. The failed job is recorded. |
 | 429 | `{"error":"rate_limited",...,"job_id":"..."}` | More than 3 restarts in 5 minutes for this game/server. |
 | 503 | `{"error":"helper_unavailable",...}` | Helper socket missing/unreachable. No job is created. |
@@ -700,6 +715,45 @@ Audit actions: `ops.action` (denials before a job exists), `ops.request` (`ok`, 
 params include action/force/reason/idempotency_key), `ops.outcome` (`ok`, `denied` or `error`),
 and `ops.preview` for preview denials. Request/outcome writes happen in addition to the helper's
 own `peekaboo-audit` stderr line.
+
+### Update status
+
+`GET /api/v1/update-status` requires any authenticated user and returns the safe subset of the
+Docker image updater's `status.json` (see [docker.md](../guides/docker.md#automatic-updates)).
+Nothing game-specific is needed. Response shapes:
+
+```json
+{"status":"missing","backup_hook":{"status":"missing","stale":false}}
+{"status":"ok","result":"updated","digest":"ghcr.io/ammunoz/peekaboo@sha256:...",
+ "previous_digest":"ghcr.io/ammunoz/peekaboo@sha256:...","finished_at":"2026-12-30T03:00:00Z",
+ "tailscale":"unchanged","host_tools":{"version":"0.2.0","commit":"4f0c2a1b3d5e","matches":true},
+ "backup_hook":{"status":"ok","result":"delivered","archive":"peekaboo-2026-12-30.db.zst",
+  "last_success_at":"2026-12-30T12:00:00Z","finished_at":"2026-12-30T12:00:00Z",
+  "stale":false}}
+{"status":"invalid","error":"status file is a symlink","backup_hook":{"status":"missing","stale":false}}
+```
+
+- `missing` is normal: no updater is installed (or its folder is not mounted).
+- `result` is validated against `updated`, `unchanged`, `pinned`, `rolled_back`,
+  `rollback_failed`, `offline` or `error`. `host_tools.matches` is `true`, `false` or `null`.
+- `invalid` with a safe `error` reason is returned for a corrupt, non-regular, symlinked or
+  oversized status file (cap 64 KiB, opened without following symlinks). The response never
+  includes the updater channel, failed digest, file path or other local data.
+
+The nested `backup_hook` object reports the off-site backup hook's
+`/var/lib/peekaboo-update/backup-hook.json` and is independent of the updater status:
+
+- `status` is `missing` when the file does not exist (the hook is opt-in, so missing means not
+  installed), `ok` when parsed, or `invalid` with a safe `error` reason for an unreadable,
+  corrupt, symlinked, non-regular or oversized file (cap 64 KiB, opened without following
+  symlinks).
+- When `ok`, `result` is one of `delivered`, `unchanged`, `failed` or `error`; unknown values
+  make the file invalid. `archive`, `last_success_at`, `finished_at` and `message` are present
+  only when non-empty. `message` is limited to 512 bytes and `archive` to 255, with printable
+  characters only; a control character makes the file invalid. Extra fields in the file are
+  ignored and never returned.
+- `stale` is computed server-side: for `ok` it is `true` when `last_success_at` is empty or
+  older than 36 hours, and `false` otherwise; for `missing` and `invalid` it is `false`.
 
 ### Errors
 

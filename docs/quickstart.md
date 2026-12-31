@@ -72,9 +72,13 @@ Notes:
   validates the manifest, refuses an incompatible change to an already-registered
   `(activity, rules_version)`, stores the manifest immutably by hash, makes it current, and marks
   other servers of the game as drifted.
-- `server add` takes `--game`, `--id`, `--kind dedicated|client`, and optional `--key-out`.
-  The key file is JSON `{"key_id":"k_…","secret":"…"}` written with mode `0600`; the same values
-  are printed once to stdout. For the example, pass it with `--liveops-key-file`.
+- `server add` takes `--game`, `--id`, `--kind dedicated|client`, and optional `--if-missing` /
+  `--key-out`. The key file is JSON `{"key_id":"k_…","secret":"…"}` written with mode `0600`;
+  the same values are printed once to stdout. For the example, pass it with
+  `--liveops-key-file`. Add `--if-missing` in a script you may re-run: an existing server of the
+  same kind exits 0 without changing or printing its key. If the key file is lost, use
+  `peekaboo server rotate-key --game minimal-game --id dev --key-out PATH` (see
+  [reference/cli.md](reference/cli.md#peekaboo-server-rotate-key)).
 
 You can also register after the service is running; the CLI opens the same SQLite database.
 Either order works. Registering first is simplest.
@@ -140,6 +144,13 @@ Practical options in dev:
 Do not expose the dev listener beyond loopback, and never enable Tailscale Funnel in production.
 
 ## 4. Run the example game
+
+For your own game project, download `peekaboo-addon-<version>.zip` from the
+[latest release](https://github.com/ammunoz/peekaboo/releases/latest) and extract it into the
+project root next to `project.godot`; it creates `addons/peekaboo/` (or run
+`scripts/fetch-addon.sh --channel latest --out /path/to/project`). Copying `addons/peekaboo/` from
+a checkout is the contributor route; that is what `make example-sync` does for the example project
+below. See [reference/addon.md](reference/addon.md).
 
 Sync the addon into the example project and import it once so Godot registers `class_name LiveOps`:
 
@@ -312,8 +323,9 @@ and `/commands`.
 Pick the smallest level that gives you what you need; each level is described in full in
 [concepts/integration-levels.md](concepts/integration-levels.md).
 
-- **Level 0 — core only** (health, errors/crashes, host/gauges, audit): copy
-  `addons/peekaboo/` into your game (alongside `peekaboo.json` with just the required fields),
+- **Level 0 — core only** (health, errors/crashes, host/gauges, audit): extract the release zip
+  into your game (or copy `addons/peekaboo/` from a checkout) alongside `peekaboo.json` with just
+  the required fields,
   call `LiveOps.install_server({"manifest_path": "res://peekaboo.json", ...})` in `_ready()`,
   and optionally `LiveOps.gauge("rooms.open", n)`. Diagnostics error capture is automatic on
   Godot 4.5+.

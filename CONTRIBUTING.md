@@ -10,13 +10,14 @@ Contributions are welcome: bug reports, fixes, new modules, docs and examples.
 - By contributing, you agree that your contribution is licensed under the [MIT License](LICENSE)
   and that you have the right to submit it.
 - Run `make check` before opening a pull request. It covers gofmt, the web build and typecheck,
-  `go vet`, shellcheck, actionlint, docs links, the hook tests and `go test`.
+  `go vet`, shellcheck, actionlint, docs links, the hook, update, release and addon script tests,
+  the addon version check and `go test`.
 - Run `make verify` when your change touches the Go service, addon, example game or deploy
   scripts. It adds `test-race`, the Godot addon tests, `conformance`, `govulncheck` and
   `gitleaks`. Say in the description what you could not run (for example if you do not have
   Godot installed).
-- Required tools: Go, Node/npm, shellcheck, Python 3 and git for `make check`; gcc (for
-  `test-race`), Godot 4.5+, jq and curl for `make verify`. `make image-test` needs Docker with
+- Required tools: Go, Node/npm, shellcheck, Python 3, git, jq and unzip for `make check`; gcc
+  (for `test-race`), Godot 4.5+ and curl for `make verify`. `make image-test` needs Docker with
   Compose. Missing tools fail with `error: <tool> not found`.
 - Install the git hooks with `make hooks` (`core.hooksPath .githooks`). The pre-commit hook runs
   `make check`; the pre-push hook runs `scripts/private-names.sh`.
@@ -36,13 +37,17 @@ real private names in the repository, including tests.
 ### Releasing (maintainers)
 
 1. Bump `version` in `addons/peekaboo/plugin.cfg` and commit.
-2. Tag the commit `vX.Y.Z` matching that version and push the tag. CI runs
-   `make release-check TAG=vX.Y.Z`, builds and pushes the image, and creates the GitHub release
-   with the archives, addon zip and `SHA256SUMS`.
+2. Tag the commit `vX.Y.Z` matching that version and push the tag. A pre-release tag
+   `vX.Y.Z-suffix` is also accepted when its base `X.Y.Z` matches the addon version. CI runs
+   `make release-check TAG=...`, builds and pushes the image, and creates or updates the GitHub
+   release with the archives, addon zip and `SHA256SUMS`.
 3. Published image tags are `X.Y.Z`, `X.Y`, `latest` and, for `main` builds, `edge` and
-   `sha-<short>`. `X.Y` and `latest` move with new releases; an out-of-order patch release
-   takes `latest`. `edge` can migrate the database irreversibly, so use it on test servers
-   only.
+   `sha-<short>`. `latest` and `X.Y` move only when the tag is the highest full release; a
+   pre-release tag or an older release line never moves them. Pre-release tags publish only
+   their versioned tags (for example `0.2.0-rc1`) and a pre-release GitHub release; a full
+   release that is not the highest is still published but is not marked latest. `edge` moves
+   only when the run's commit is still the tip of `main`; `sha-<short>` is always pushed on
+   `main`. `edge` can migrate the database irreversibly, so use it on test servers only.
 
 ## AI-assisted contributions
 
@@ -77,3 +82,5 @@ Tell us which AI tools you used if you like; it is not required.
 
 Please do not open a public issue for security problems. Contact the maintainer privately through
 GitHub instead.
+
+Only one tag workflow runs at a time, and a newer tag push replaces a queued one; push tags one at a time and check the Actions run for each release.

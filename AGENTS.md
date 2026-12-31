@@ -3,14 +3,14 @@
 ## Build and test
 
 - `make check` before considering work done: gofmt, web build/typecheck, `go vet`,
-  shellcheck, actionlint, docs-check, hook tests and `go test`.
+  shellcheck, actionlint, docs-check, hook/update/release/addon script tests and `go test`.
 - `make verify` before pushing: `check`, `test-race` (needs gcc), Godot addon tests and
   `conformance` (needs Godot 4.5+), `govulncheck` and `gitleaks`.
 - `make hooks` installs the git hooks (`pre-commit` runs `make check`; `pre-push` runs the
   private-name check from `$PEEKABOO_PRIVATE_NAMES`, `git config peekaboo.privateNames`, or
   `${XDG_CONFIG_HOME:-$HOME/.config}/peekaboo/private-names`, one name per line with `#`
   comments; tests use made-up names only).
-- Needs Go, Node/npm, shellcheck, Python 3 and git; gcc, Godot, jq and curl for `verify`.
+- Needs Go, Node/npm, shellcheck, Python 3, git, jq and unzip; gcc, Godot and curl for `verify`.
   `make test` builds the web UI and runs the Go and Godot addon tests.
 - `make docs-check` checks relative links in the docs.
 - The web UI is compiled into `web/dist` and embedded in the Go binary, so rebuild `make web`
