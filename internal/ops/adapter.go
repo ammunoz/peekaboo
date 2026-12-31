@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +16,35 @@ import (
 
 	"github.com/BurntSushi/toml"
 )
+
+// Trust errors returned when loading adapter files.
+var (
+	ErrAdapterUntrusted = errors.New("adapter file is not trusted")
+	ErrAdapterInvalid   = errors.New("adapter file is invalid")
+)
+
+type classifiedError struct {
+	msg  string
+	kind error
+}
+
+func (e *classifiedError) Error() string { return e.msg }
+func (e *classifiedError) Unwrap() error { return e.kind }
+
+func invalidError(err error) error {
+	if err == nil || errors.Is(err, ErrAdapterInvalid) {
+		return err
+	}
+	return &classifiedError{msg: err.Error(), kind: ErrAdapterInvalid}
+}
+
+func invalidErrorf(format string, args ...any) error {
+	return &classifiedError{msg: fmt.Sprintf(format, args...), kind: ErrAdapterInvalid}
+}
+
+func untrustedErrorf(format string, args ...any) error {
+	return &classifiedError{msg: fmt.Sprintf(format, args...), kind: ErrAdapterUntrusted}
+}
 
 const (
 	serverIDPattern = `^[A-Za-z0-9_-]{1,64}$`
@@ -123,9 +153,31 @@ type rawAction struct {
 	RequiresNoPending bool     `toml:"requires_no_pending"`
 }
 
-// ParseAdapter parses and validates an adapter TOML document. file is the
-// source path recorded on the adapter (optional).
+// ParseAdapter parses and validates an adapter TOML document, including
+// checking that every configured command exists as a local executable. file is
+// the source path recorded on the adapter (optional). Invalid documents wrap
+// ErrAdapterInvalid.
 func ParseAdapter(data []byte, file string) (*Adapter, error) {
+	a, err := parseAdapter(data, file, true)
+	if err != nil {
+		return nil, invalidError(err)
+	}
+	return a, nil
+}
+
+// ParseAdapterSyntax parses and validates the syntax of an adapter TOML
+// document without checking whether command paths exist on this machine. The
+// service uses it in a container, where host paths are not present; the helper
+// and CLI still use ParseAdapter/LoadAdapter so they execute only local files.
+func ParseAdapterSyntax(data []byte, file string) (*Adapter, error) {
+	a, err := parseAdapter(data, file, false)
+	if err != nil {
+		return nil, invalidError(err)
+	}
+	return a, nil
+}
+
+func parseAdapter(data []byte, file string, checkCommands bool) (*Adapter, error) {
 	var raw rawAdapterFile
 	md, err := toml.Decode(string(data), &raw)
 	if err != nil {
@@ -158,7 +210,7 @@ func ParseAdapter(data []byte, file string) (*Adapter, error) {
 		if len(raw.Adapter.Probe) == 0 {
 			return nil, errors.New("adapter: probe argv must not be empty")
 		}
-		if err := validateArgv(raw.Adapter.Probe, "adapter.probe"); err != nil {
+		if err := validateArgv(raw.Adapter.Probe, "adapter.probe", checkCommands); err != nil {
 			return nil, err
 		}
 		a.Probe = append([]string(nil), raw.Adapter.Probe...)
@@ -186,7 +238,7 @@ func ParseAdapter(data []byte, file string) (*Adapter, error) {
 		if len(ra.Argv) == 0 {
 			return nil, fmt.Errorf("adapter: actions.%s.argv must not be empty", name)
 		}
-		if err := validateArgv(ra.Argv, "actions."+name+".argv"); err != nil {
+		if err := validateArgv(ra.Argv, "actions."+name+".argv", checkCommands); err != nil {
 			return nil, err
 		}
 		timeout := DefaultTimeout
@@ -215,8 +267,8 @@ func ParseAdapter(data []byte, file string) (*Adapter, error) {
 
 // validateArgv checks an argv array: non-empty, executable absolute path
 // first element that exists, is a regular non-world-writable file; no NUL
-// bytes in any element.
-func validateArgv(argv []string, label string) error {
+// bytes in any element. When checkCommands is false only the syntax is checked.
+func validateArgv(argv []string, label string, checkCommands bool) error {
 	if len(argv) == 0 {
 		return fmt.Errorf("adapter: %s must not be empty", label)
 	}
@@ -231,6 +283,9 @@ func validateArgv(argv []string, label string) error {
 	}
 	if err := rejectDevicePath(exe, label+" executable"); err != nil {
 		return err
+	}
+	if !checkCommands {
+		return nil
 	}
 	info, err := os.Stat(exe)
 	if err != nil {
@@ -296,35 +351,96 @@ func validateDataPath(p, label string) error {
 	return nil
 }
 
-// CheckFileTrust verifies an adapter file's ownership and mode. When running
-// as root the file must be root-owned; otherwise it must be owned by the
-// effective uid. Group/other writable files are rejected.
-func CheckFileTrust(path string) error {
-	info, err := os.Lstat(path)
+// trustedOwner reports whether a file owned by fileUID may be trusted by a
+// process with effective uid euid. A root-owned file is always accepted;
+// otherwise the file must be owned by the effective uid. When running as root
+// only uid 0 is accepted.
+func trustedOwner(fileUID, euid uint32) bool {
+	if fileUID == 0 {
+		return true
+	}
+	return euid != 0 && fileUID == euid
+}
+
+const maxTrustedFileBytes = 256 * 1024
+
+// openTrustedFile opens path without following symlinks and verifies the
+// opened file descriptor is a regular, trusted file with no group/other write
+// bits and a bounded size.
+func openTrustedFile(path string) (*os.File, fs.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return err
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, nil, untrustedErrorf("%s must not be a symlink", path)
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, nil, untrustedErrorf("%s cannot be read by uid %d", path, os.Geteuid())
+		}
+		return nil, nil, err
+	}
+	fail := func(err error) (*os.File, fs.FileInfo, error) {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return fail(invalidError(err))
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("adapter: %s must not be a symlink", path)
+		return fail(untrustedErrorf("%s must not be a symlink", path))
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("adapter: %s must be a regular file", path)
+		return fail(untrustedErrorf("%s must be a regular file", path))
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return fmt.Errorf("adapter: %s: cannot read ownership", path)
+		return fail(untrustedErrorf("%s: cannot read ownership", path))
 	}
-	wantUID := uint32(os.Geteuid())
-	if os.Geteuid() == 0 {
-		wantUID = 0
-	}
-	if st.Uid != wantUID {
-		return fmt.Errorf("adapter: %s owned by uid %d, want %d", path, st.Uid, wantUID)
+	euid := uint32(os.Geteuid())
+	if !trustedOwner(st.Uid, euid) {
+		if euid == 0 {
+			return fail(untrustedErrorf("%s owned by uid %d, want 0", path, st.Uid))
+		}
+		return fail(untrustedErrorf("%s owned by uid %d, want 0 or %d", path, st.Uid, euid))
 	}
 	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("adapter: %s must not be group/other writable (mode %o)", path, info.Mode().Perm())
+		return fail(untrustedErrorf("%s must not be group/other writable (mode %o)", path, info.Mode().Perm()))
 	}
-	return nil
+	if info.Size() > maxTrustedFileBytes {
+		return fail(invalidErrorf("%s exceeds %d bytes", path, maxTrustedFileBytes))
+	}
+	return f, info, nil
+}
+
+// ReadTrustedFile opens path without following symlinks, verifies the opened
+// file is a regular trusted file (root-owned or owned by the effective uid,
+// not group/other writable, at most 256 KiB) and returns its bytes read from
+// that same descriptor.
+func ReadTrustedFile(path string) ([]byte, error) {
+	f, _, err := openTrustedFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxTrustedFileBytes+1))
+	if err != nil {
+		return nil, invalidError(err)
+	}
+	if len(data) > maxTrustedFileBytes {
+		return nil, invalidErrorf("%s exceeds %d bytes", path, maxTrustedFileBytes)
+	}
+	return data, nil
+}
+
+// CheckFileTrust verifies an adapter file's ownership and mode. When running
+// as root the file must be root-owned; otherwise it may be root-owned or owned
+// by the effective uid. Group/other writable files and symlinks are rejected.
+func CheckFileTrust(path string) error {
+	f, _, err := openTrustedFile(path)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // AdapterPath returns the canonical adapter file path for (game, server).
@@ -333,24 +449,53 @@ func AdapterPath(dir, gameID, serverID string) string {
 }
 
 // LoadAdapter loads and validates the adapter for (game, server) from dir.
+// Untrusted files wrap ErrAdapterUntrusted, invalid files wrap
+// ErrAdapterInvalid, and missing files wrap fs.ErrNotExist.
 func LoadAdapter(dir, gameID, serverID string) (*Adapter, error) {
 	if !ValidGameID(gameID) || !ValidServerID(serverID) {
-		return nil, fmt.Errorf("adapter: invalid ids")
+		return nil, invalidErrorf("adapter: invalid ids")
 	}
 	path := AdapterPath(dir, gameID, serverID)
-	if err := CheckFileTrust(path); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(path)
+	data, err := ReadTrustedFile(path)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrAdapterUntrusted) || errors.Is(err, ErrAdapterInvalid) {
+			return nil, err
+		}
+		return nil, invalidError(err)
 	}
 	a, err := ParseAdapter(data, path)
 	if err != nil {
 		return nil, err
 	}
 	if a.GameID != gameID || a.ServerID != serverID {
-		return nil, fmt.Errorf("adapter: %s declares %s/%s, expected %s/%s",
+		return nil, invalidErrorf("adapter: %s declares %s/%s, expected %s/%s",
+			path, a.GameID, a.ServerID, gameID, serverID)
+	}
+	return a, nil
+}
+
+// LoadAdapterSyntax loads and validates an adapter for the service process:
+// file trust and TOML syntax are checked, but configured host command paths are
+// not required to exist in this process's filesystem. The helper still checks
+// commands with LoadAdapter before executing anything.
+func LoadAdapterSyntax(dir, gameID, serverID string) (*Adapter, error) {
+	if !ValidGameID(gameID) || !ValidServerID(serverID) {
+		return nil, invalidErrorf("adapter: invalid ids")
+	}
+	path := AdapterPath(dir, gameID, serverID)
+	data, err := ReadTrustedFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrAdapterUntrusted) || errors.Is(err, ErrAdapterInvalid) {
+			return nil, err
+		}
+		return nil, invalidError(err)
+	}
+	a, err := ParseAdapterSyntax(data, path)
+	if err != nil {
+		return nil, err
+	}
+	if a.GameID != gameID || a.ServerID != serverID {
+		return nil, invalidErrorf("adapter: %s declares %s/%s, expected %s/%s",
 			path, a.GameID, a.ServerID, gameID, serverID)
 	}
 	return a, nil
@@ -379,11 +524,7 @@ func LoadDir(dir string) (map[AdapterKey]*Adapter, []error) {
 	sort.Strings(names)
 	for _, name := range names {
 		path := filepath.Join(dir, name)
-		if err := CheckFileTrust(path); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		data, err := os.ReadFile(path)
+		data, err := ReadTrustedFile(path)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -485,12 +626,12 @@ func RegisterAdapter(dir, srcPath string) (*Adapter, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("adapter: adapters directory is required")
 	}
-	if err := CheckFileTrust(srcPath); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(srcPath)
+	data, err := ReadTrustedFile(srcPath)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrAdapterUntrusted) || errors.Is(err, ErrAdapterInvalid) {
+			return nil, err
+		}
+		return nil, invalidError(err)
 	}
 	a, err := ParseAdapter(data, srcPath)
 	if err != nil {

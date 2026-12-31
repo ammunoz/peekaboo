@@ -19,7 +19,8 @@
         "logs",
         "probe",
         "hold_set",
-        "hold_clear"
+        "hold_clear",
+        "status"
       ]
     },
     "force": { "type": "boolean", "default": false },

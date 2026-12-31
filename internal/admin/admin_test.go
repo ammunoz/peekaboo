@@ -682,7 +682,7 @@ func TestOverviewTimeseriesServersAndErrors(t *testing.T) {
 
 	// Live hub state: connected, declared, ok health, gauges, build.
 	h.Connect(gameA, serverA, "i_1", "dedicated")
-	h.SetBuild(gameA, serverA, hub.BuildInfo{AppVersion: "1.2.3", BuildID: "b1", Engine: "4.5"}, "0.1.0")
+	h.SetBuild(gameA, serverA, hub.BuildInfo{AppVersion: "1.2.3", BuildID: "b1", Engine: "4.5"}, "0.2.0", "0123456789abcdef")
 	h.SetCapabilities(gameA, serverA, map[string]int{"core": 1, "gauges": 1})
 	h.SetDeclared(gameA, serverA, hash, hash, nil)
 	h.Heartbeat(gameA, serverA, 1)
@@ -722,6 +722,9 @@ func TestOverviewTimeseriesServersAndErrors(t *testing.T) {
 	srv0 := servers[0].(map[string]any)
 	if srv0["health"] != hub.HealthOK {
 		t.Fatalf("overview health = %v, want ok", srv0["health"])
+	}
+	if srv0["addon_version"] != "0.2.0" || srv0["addon_commit"] != "0123456789abcdef" {
+		t.Fatalf("overview addon = %v %v", srv0["addon_version"], srv0["addon_commit"])
 	}
 	rel := ov["release"].(map[string]any)
 	if rel["app_version"] != "1.2.3" || rel["build_id"] != "b1" || rel["manifest_hash"] != hash {
@@ -799,6 +802,9 @@ func TestOverviewTimeseriesServersAndErrors(t *testing.T) {
 	sm := srvList[0].(map[string]any)
 	if sm["health"] != hub.HealthOK || sm["drift"] != false || sm["manifest_hash"] != hash {
 		t.Fatalf("server item = %v", sm)
+	}
+	if sm["addon_version"] != "0.2.0" || sm["addon_commit"] != "0123456789abcdef" {
+		t.Fatalf("server addon = %v %v", sm["addon_version"], sm["addon_commit"])
 	}
 	if fmt.Sprint(sm["capabilities"]) != "[core gauges]" {
 		t.Fatalf("server capabilities = %v", sm["capabilities"])

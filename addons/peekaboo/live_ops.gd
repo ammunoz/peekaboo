@@ -11,6 +11,7 @@ class_name LiveOps
 # preloading by path works without the global class cache.
 
 const Wire = preload("res://addons/peekaboo/core/wire.gd")
+const BuildInfo = preload("res://addons/peekaboo/core/build_info.gd")
 const Auth = preload("res://addons/peekaboo/core/auth.gd")
 const Schema = preload("res://addons/peekaboo/core/schema.gd")
 const Connection = preload("res://addons/peekaboo/core/connection.gd")
@@ -118,6 +119,8 @@ static func install_server(options: Dictionary = {}) -> Error:
 		"build_id": _opt_string(options, "build_id", "", ""),
 		"capture_errors": bool(options.get("capture_errors", true)),
 	}
+	if options.has("error_filter"):
+		config["error_filter"] = options["error_filter"]
 	var node: Node = Connection.new()
 	node.name = "LiveOps"
 	node.setup("server", config)
@@ -172,6 +175,7 @@ static func status() -> Dictionary:
 		"game_id": "",
 		"server_id": "",
 		"addon_version": Wire.ADDON_VERSION,
+		"addon_commit": BuildInfo.commit(),
 		"schema_hash": "",
 		"capabilities": {},
 		"queued": {},
@@ -183,6 +187,9 @@ static func status() -> Dictionary:
 		"url": "",
 		"endpoint": "",
 		"handlers": [],
+		"error_filter_dropped": 0,
+		"error_filter_errors": 0,
+		"error_malformed": 0,
 	}
 
 static func shutdown(_timeout_ms: int = 500) -> void:
@@ -436,8 +443,8 @@ static func set_server_id(server_id: String) -> void:
 	n.set_server_id(server_id)
 
 static func redact(value: String) -> void:
-	var n := _client_node()
-	if n == null:
+	var n := _installed_node()
+	if n == null or not n.has_method("redact"):
 		return
 	n.redact(value)
 

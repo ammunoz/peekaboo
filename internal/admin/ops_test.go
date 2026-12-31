@@ -758,6 +758,96 @@ func TestOpsIdempotencyAuditAndSSE(t *testing.T) {
 	}
 }
 
+func TestOpsBrokenAdapterErrorsAndNav(t *testing.T) {
+	st, h, _ := seed(t)
+	ctx := context.Background()
+	if err := st.CreateServer(ctx, &store.Server{GameID: gameB, ServerID: "stage", Kind: "dedicated", CreatedAt: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	adapterDir := t.TempDir()
+	const secret = "do-not-leak-this-content"
+	writeOpsAdapter(t, adapterDir, gameA, serverA, fmt.Sprintf(`
+[adapter]
+game_id = %q
+server_id = %q
+extra = %q
+`, gameA, serverA, secret))
+	sock := startOpsHelper(t, adapterDir, io.Discard)
+	grants := config.Grants{
+		{Login: "op", Game: gameA, Role: config.RoleOperator},
+		{Login: "opB", Game: gameB, Role: config.RoleOperator},
+	}
+	hs := newOpsHarness(t, grants, adapterDir, sock, st, h)
+	base := "/api/v1/games/" + gameA + "/ops"
+
+	// A broken adapter keeps the Operations screen visible.
+	_, nav := getJSON(hs, "/api/v1/nav", "op")
+	found := false
+	for _, g := range nav["games"].([]any) {
+		gm := g.(map[string]any)
+		if gm["game_id"] == gameA && strings.Contains(fmt.Sprint(gm["screens"]), "operations") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("nav missing operations for game with broken adapter: %v", nav)
+	}
+	// No adapter file means no Operations screen.
+	_, navB := getJSON(hs, "/api/v1/nav", "opB")
+	for _, g := range navB["games"].([]any) {
+		gm := g.(map[string]any)
+		if gm["game_id"] == gameB && strings.Contains(fmt.Sprint(gm["screens"]), "operations") {
+			t.Fatalf("nav has operations without adapter: %v", gm["screens"])
+		}
+	}
+
+	// Invalid adapter is reported with its reason, not its file contents.
+	code, out := getJSON(hs, base+"?server="+serverA, "op")
+	if code != 409 || out["error"] != "adapter_invalid" {
+		t.Fatalf("broken adapter ops = %d %v", code, out)
+	}
+	msg := fmt.Sprint(out["message"])
+	if msg == "" || !strings.Contains(msg, "unknown key") || strings.Contains(msg, secret) {
+		t.Fatalf("adapter_invalid message = %q", msg)
+	}
+	// Choosing a server without an explicit id surfaces the broken adapter error.
+	if code, out := getJSON(hs, base, "op"); code != 409 || out["error"] != "adapter_invalid" {
+		t.Fatalf("GET ops default broken = %d %v", code, out)
+	}
+
+	// Untrusted (group-writable) adapter is reported separately.
+	writeOpsAdapter(t, adapterDir, gameA, serverA, fmt.Sprintf(`
+[adapter]
+game_id = %q
+server_id = %q
+`, gameA, serverA))
+	p := filepath.Join(adapterDir, gameA+"."+serverA+".toml")
+	if err := os.Chmod(p, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	code, out = getJSON(hs, base+"?server="+serverA, "op")
+	if code != 409 || out["error"] != "adapter_untrusted" || !strings.Contains(fmt.Sprint(out["message"]), "writable") {
+		t.Fatalf("untrusted adapter ops = %d %v", code, out)
+	}
+	code, out = opsPost(t, hs, base+"/preview", "op", `{"server_id":"prod","action":"restart"}`)
+	if code != 409 || out["error"] != "adapter_untrusted" {
+		t.Fatalf("untrusted adapter preview = %d %v", code, out)
+	}
+
+	// A working adapter on another dedicated server is preferred.
+	if err := st.CreateServer(ctx, &store.Server{GameID: gameA, ServerID: "working", Kind: "dedicated", CreatedAt: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	writeOpsAdapter(t, adapterDir, gameA, "working", fmt.Sprintf(`
+[adapter]
+game_id = %q
+server_id = "working"
+`, gameA))
+	if code, out := getJSON(hs, base, "op"); code != 200 || out["server_id"] != "working" {
+		t.Fatalf("GET ops prefers working adapter = %d %v", code, out)
+	}
+}
+
 func TestOpsNavScreenWithAdapter(t *testing.T) {
 	st, h, _ := seed(t)
 	adapterDir := t.TempDir()
@@ -782,5 +872,50 @@ func TestOpsNavScreenWithAdapter(t *testing.T) {
 		if strings.Contains(fmt.Sprint(gm["screens"]), "operations") {
 			t.Fatalf("viewer screens contain operations: %v", gm["screens"])
 		}
+	}
+}
+
+func TestOpsHoldFallbackOldHelperAndInvisibleFolder(t *testing.T) {
+	st, h, _ := seed(t)
+	adapterDir := t.TempDir()
+	missingDir := filepath.Join(t.TempDir(), "not-visible")
+	writeOpsAdapter(t, adapterDir, gameA, serverA, fmt.Sprintf(`
+[adapter]
+game_id = %q
+server_id = %q
+hold_file = %q
+native_lock = %q
+
+[actions.restart]
+argv = ["/bin/true"]
+timeout = "2s"
+needs_hold = true
+`, gameA, serverA, filepath.Join(missingDir, "hold"), filepath.Join(missingDir, "lock")))
+	oldSocket := startFakeHelper(t, func(req []byte) []byte {
+		if bytes.Contains(req, []byte(`"action":"status"`)) {
+			return []byte(`{"id":"x","ok":false,"action":"status","error":"unknown_action","message":"unknown action"}`)
+		}
+		return []byte(`{"id":"x","ok":true,"result":{"duration_ms":0}}`)
+	})
+	grants := config.Grants{{Login: "op", Game: gameA, Role: config.RoleOperator}}
+	hs := newOpsHarness(t, grants, adapterDir, oldSocket, st, h)
+	base := "/api/v1/games/" + gameA + "/ops"
+
+	code, out := getJSON(hs, base+"?server=prod", "op")
+	if code != 200 || out["hold"] != nil || out["hold_unknown"] != true {
+		t.Fatalf("GET ops old helper invisible folder = %d %v", code, out)
+	}
+	// Preview must not claim "hold not set" when it cannot see the folder.
+	code, out = opsPost(t, hs, base+"/preview", "op", `{"server_id":"prod","action":"restart"}`)
+	if code != 200 || !strings.Contains(fmt.Sprint(out["blockers"]), "hold_unknown") || strings.Contains(fmt.Sprint(out["blockers"]), "hold_not_set") {
+		t.Fatalf("preview old helper invisible folder = %d %v", code, out)
+	}
+	// When the folder exists and the hold file is missing, local fallback says false.
+	if err := os.Mkdir(missingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out = getJSON(hs, base+"?server=prod", "op")
+	if code != 200 || out["hold"] != false || out["hold_unknown"] == true {
+		t.Fatalf("GET ops old helper visible empty folder = %d %v", code, out)
 	}
 }

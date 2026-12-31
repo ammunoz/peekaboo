@@ -7,11 +7,13 @@ extends Node
 # data into bounded queues. Without configuration nothing here touches the net.
 
 const Wire = preload("res://addons/peekaboo/core/wire.gd")
+const BuildInfo = preload("res://addons/peekaboo/core/build_info.gd")
 const Auth = preload("res://addons/peekaboo/core/auth.gd")
 const Schema = preload("res://addons/peekaboo/core/schema.gd")
 const Queues = preload("res://addons/peekaboo/core/queues.gd")
 const Commands = preload("res://addons/peekaboo/core/commands.gd")
 const LogSink = preload("res://addons/peekaboo/core/log_sink.gd")
+const Redactor = preload("res://addons/peekaboo/core/redactor.gd")
 
 signal state_changed(state: String)
 signal command_received(command: Dictionary)
@@ -32,6 +34,11 @@ const BACKOFF_SCHEDULE := [1.0, 2.0, 4.0, 8.0, 15.0, 30.0]
 const AUTH_TIMEOUT_MS := 5000
 const UNRESPONSIVE_MS := 7000
 const MAX_IN_FLIGHT := 4
+const ERROR_MESSAGE_MAX_BYTES := 1024
+const ERROR_STRING_MAX_BYTES := 256
+const ERROR_STACK_MAX := 24
+const ERROR_STACK_LINE_MAX_CHARS := 512
+const ERROR_KEYS := ["at_ms", "kind", "message", "function", "file", "line", "code", "error_type", "stack"]
 
 var role := "server"
 var config: Dictionary = {}
@@ -91,6 +98,15 @@ var _log_owned := false
 var _handlers_dirty := false
 var _reported_handlers: Array = []
 var _send_hook_for_test: Callable = Callable()
+var _redactor = Redactor.new(1024)
+var _error_filter_set := false
+var _error_filter: Callable = Callable()
+var _error_filter_warned := false
+var _error_filter_dropped := 0
+var _error_filter_errors := 0
+var _error_malformed := 0
+var _filter_depth := 0
+var _filter_muted_before := 0
 
 # Client-side minimal state; the server transport never touches it.
 var client_enabled: Dictionary = {"diagnostics": false, "analytics": false}
@@ -113,6 +129,15 @@ func setup(p_role: String, p_config: Dictionary) -> void:
 		manifest = config.get("manifest", {}) if typeof(config.get("manifest", {})) == TYPE_DICTIONARY else {}
 		_key_id = str(config.get("key_id", ""))
 		_secret = config.get("secret", PackedByteArray())
+		_error_filter_set = config.has("error_filter")
+		if _error_filter_set:
+			var filter_value = config["error_filter"]
+			if typeof(filter_value) == TYPE_CALLABLE:
+				_error_filter = filter_value
+			else:
+				_error_filter = Callable()
+			if not _error_filter.is_valid():
+				_warn_invalid_error_filter()
 		if configured:
 			state = S_DISCONNECTED
 			_next_connect_ms = 0
@@ -152,8 +177,13 @@ func queue_event(entry: Dictionary) -> void:
 	_dirty = true
 
 func queue_error(entry: Dictionary) -> void:
-	queues.push_error_entry(entry)
-	_dirty = true
+	_accept_error(entry)
+
+func redact(value: String) -> void:
+	if value.is_empty():
+		return
+	_redactor.add(value)
+	_scrub_queued_errors()
 
 func queue_room(room_id: String, room_state) -> void:
 	queues.set_room_state(room_id, room_state)
@@ -176,6 +206,7 @@ func status() -> Dictionary:
 		"game_id": str(config.get("game_id", "")),
 		"server_id": str(config.get("server_id", client_server_id)),
 		"addon_version": Wire.ADDON_VERSION,
+		"addon_commit": BuildInfo.commit(),
 		"schema_hash": schema_hash,
 		"capabilities": negotiated.duplicate(true),
 		"queued": queues.counts() if queues != null else {},
@@ -188,6 +219,9 @@ func status() -> Dictionary:
 		"last_error": _last_error,
 		"last_close_code": _last_close_code,
 		"handlers": _current_handler_names(),
+		"error_filter_dropped": _error_filter_dropped,
+		"error_filter_errors": _error_filter_errors,
+		"error_malformed": _error_malformed,
 	}
 
 # For tests: force negotiated state without a live service.
@@ -365,8 +399,155 @@ func _drain_log_sink() -> void:
 		return
 	var errs: Array = LogSink.poll_errors(64)
 	for e in errs:
-		queues.push_error_entry(e)
-		_dirty = true
+		if typeof(e) == TYPE_DICTIONARY:
+			_accept_error(e)
+
+func _warn_invalid_error_filter() -> void:
+	if _error_filter_warned:
+		return
+	_error_filter_warned = true
+	push_warning("Peekaboo: error_filter is not a valid Callable; dropping server errors")
+
+func _error_filter_valid() -> bool:
+	if not _error_filter_set:
+		return true
+	if _error_filter.is_valid():
+		return true
+	_warn_invalid_error_filter()
+	return false
+
+static func _truncate_utf8(text: String, max_bytes: int) -> String:
+	if text.to_utf8_buffer().size() <= max_bytes:
+		return text
+	# A character is at least one byte, so this first cut keeps the loop short
+	# even for a very long message.
+	var out := text.substr(0, max_bytes)
+	while not out.is_empty() and out.to_utf8_buffer().size() > max_bytes:
+		out = out.substr(0, out.length() - 1)
+	return out
+
+func _normalize_error(entry) -> Dictionary:
+	if typeof(entry) != TYPE_DICTIONARY:
+		return {}
+	var out: Dictionary = {}
+	for key in ERROR_KEYS:
+		if not entry.has(key):
+			continue
+		var value = entry[key]
+		match key:
+			"at_ms", "line", "error_type":
+				if typeof(value) == TYPE_INT:
+					out[key] = value
+			"kind", "message", "function", "file", "code":
+				if typeof(value) == TYPE_STRING:
+					out[key] = value
+			"stack":
+				if typeof(value) == TYPE_ARRAY:
+					var stack: Array = []
+					for frame in value:
+						if typeof(frame) == TYPE_STRING:
+							stack.append(frame)
+							if stack.size() >= ERROR_STACK_MAX:
+								break
+					out[key] = stack
+	return out
+
+func _truncate_error(entry: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for key in ERROR_KEYS:
+		if not entry.has(key):
+			continue
+		var value = entry[key]
+		match key:
+			"message":
+				out[key] = _truncate_utf8(str(value), ERROR_MESSAGE_MAX_BYTES)
+			"kind", "code", "function", "file":
+				out[key] = _truncate_utf8(str(value), ERROR_STRING_MAX_BYTES)
+			"stack":
+				var stack: Array = []
+				if typeof(value) == TYPE_ARRAY:
+					for frame in value:
+						var text := str(frame)
+						if text.length() > ERROR_STACK_LINE_MAX_CHARS:
+							text = text.substr(0, ERROR_STACK_LINE_MAX_CHARS)
+						stack.append(text)
+				out[key] = stack
+			_:
+				out[key] = value
+	return out
+
+func _accept_error(entry) -> void:
+	if typeof(entry) != TYPE_DICTIONARY:
+		_error_malformed += 1
+		return
+	var candidate = _redactor.scrub_value(entry)
+	if typeof(candidate) != TYPE_DICTIONARY:
+		_error_malformed += 1
+		return
+	if _error_filter_set:
+		if not _error_filter_valid():
+			_error_filter_dropped += 1
+			return
+		# A filter may itself report an error on this thread, running this
+		# function again. Mute once for the outermost call and unmute at its end.
+		if _filter_depth == 0:
+			_filter_muted_before = LogSink.muted_errors()
+			LogSink.set_muted_thread(OS.get_thread_caller_id())
+		_filter_depth += 1
+		var result = _error_filter.call(candidate.duplicate(true))
+		_filter_depth -= 1
+		if _filter_depth == 0:
+			LogSink.clear_muted_thread()
+			_error_filter_errors += LogSink.muted_errors() - _filter_muted_before
+		if typeof(result) != TYPE_DICTIONARY:
+			_error_filter_dropped += 1
+			return
+		var filtered_message = result.get("message", null)
+		if typeof(filtered_message) != TYPE_STRING or String(filtered_message).is_empty():
+			_error_filter_dropped += 1
+			return
+		candidate = result
+	var normalized := _normalize_error(candidate)
+	if normalized.is_empty() or not normalized.has("message") or str(normalized["message"]).is_empty():
+		if _error_filter_set:
+			_error_filter_dropped += 1
+		else:
+			_error_malformed += 1
+		return
+	normalized = _redactor.scrub_value(normalized)
+	if typeof(normalized) != TYPE_DICTIONARY:
+		if _error_filter_set:
+			_error_filter_dropped += 1
+		else:
+			_error_malformed += 1
+		return
+	normalized = _truncate_error(normalized)
+	queues.push_error_entry(normalized)
+	_dirty = true
+
+func _redact_error_entry(entry):
+	var scrubbed = _redactor.scrub_value(entry)
+	if typeof(scrubbed) != TYPE_DICTIONARY:
+		return entry
+	return _truncate_error(scrubbed)
+
+func _scrub_queued_errors() -> void:
+	if queues != null and typeof(queues.errors) == TYPE_ARRAY:
+		for i in range(queues.errors.size()):
+			queues.errors[i] = _redact_error_entry(queues.errors[i])
+	for body in _retry_batches:
+		if typeof(body) == TYPE_DICTIONARY:
+			_scrub_body_errors(body)
+	for entry in _in_flight:
+		if typeof(entry) == TYPE_DICTIONARY and typeof(entry.get("body", null)) == TYPE_DICTIONARY:
+			_scrub_body_errors(entry["body"])
+
+func _scrub_body_errors(body: Dictionary) -> void:
+	var errs = body.get("errors", null)
+	if typeof(errs) != TYPE_ARRAY:
+		return
+	for i in range(errs.size()):
+		errs[i] = _redact_error_entry(errs[i])
 
 # ---------------------------------------------------------------------------
 # Socket lifecycle
@@ -602,7 +783,7 @@ func _handle_welcome(body: Dictionary, now: int) -> void:
 			"build_id": str(config.get("build_id", "")),
 			"engine": str(vi.get("string", "godot")),
 		},
-		"addon": {"version": Wire.ADDON_VERSION},
+		"addon": {"version": Wire.ADDON_VERSION, "commit": BuildInfo.commit()},
 		"instance": {
 			"id": _instance_id,
 			"pid": OS.get_process_id(),

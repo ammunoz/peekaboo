@@ -37,7 +37,8 @@ static func record_bytes(record: Dictionary) -> int:
 static func truncate_bytes(s: String, max_bytes: int) -> String:
 	if static_bytes(s) <= max_bytes:
 		return s
-	var out := s
+	# A character is at least one byte, so this first cut keeps the loop short.
+	var out := s.substr(0, max_bytes)
 	while not out.is_empty() and static_bytes(out) > max_bytes:
 		out = out.substr(0, out.length() - 1)
 	return out

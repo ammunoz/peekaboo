@@ -9,6 +9,11 @@ against. Prose explanations live in `docs/reference/` and `docs/guides/`.
 |---|---|
 | `manifest.schema.json` | JSON Schema 2020-12 for `peekaboo.json` |
 | `helper-request.schema.json` | JSON Schema 2020-12 for a `peekaboo-ctl` socket request |
+| `game-status.schema.json` | JSON Schema 2020-12 for a game's `status_file` |
+| `server-status.schema.json` | JSON Schema 2020-12 for `peekaboo server status --json` |
+| `release-archive.schema.json` | JSON Schema 2020-12 for `release.json` in a release archive |
+| `alert-webhook.schema.json` | JSON Schema 2020-12 for the alert webhook POST body |
+| `release-result.schema.json` | JSON Schema 2020-12 for one-line `peekaboo-ctl release` results |
 | `golden/auth.json` | Mutual HMAC-SHA256 auth test vector |
 | `golden/manifest-hash.json` | Canonical hash of `examples/minimal-game/peekaboo.json` |
 | `golden/sample-batch.json` | Example game-agent `batch` envelope |
@@ -46,7 +51,7 @@ message uses the envelope `{"v":1,"type","game_id","server_id","id","ts","body"}
 | `challenge` | service → game | `server_nonce, key_id, protocol` |
 | `auth` | game → service | `proof` |
 | `welcome` | service → game | `protocol, server_proof, heartbeat_ms, server_time_ms, limits` |
-| `hello` | game → service | `build{app_version,build_id,engine}, addon{version}, instance{id,pid,started_at_ms}, capabilities{name:version}, handlers?[name]` |
+| `hello` | game → service | `build{app_version,build_id,engine}, addon{version,commit?}, instance{id,pid,started_at_ms}, capabilities{name:version}, handlers?[name]` |
 | `hello_ok` | service → game | `capabilities` (intersection, lower version), `declarations_required` |
 | `declarations` | game → service | the manifest (`manifest.schema.json`) |
 | `declarations_ok` | service → game | `schema_hash, warnings[]` |
@@ -61,8 +66,12 @@ message uses the envelope `{"v":1,"type","game_id","server_id","id","ts","body"}
 | `error` | service → game | `code, message, fatal, ref` |
 
 `hello.handlers` is optional for backwards compatibility: an addon that omits it reports no
-command handlers, so no commands are offered until a `handlers` message arrives. See
-`docs/reference/protocol-notes.md` for the handler-reporting and command retry notes.
+command handlers, so no commands are offered until a `handlers` message arrives.
+
+`hello.addon.commit` is optional and additive: 1–64 hex characters or `dev`. Older services ignore
+the unknown field; newer services record it as `addon_commit` in the live server snapshot (empty
+when omitted) and reject any other value with fatal `invalid_hello`. See
+`docs/reference/protocol-notes.md` for the handler-reporting, addon-commit and command retry notes.
 
 Close codes: `4400` bad handshake, `4401` auth failed, `4408` auth timeout, `4001` superseded,
 `1002`, `1009`.

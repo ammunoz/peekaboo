@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"strings"
@@ -369,10 +370,14 @@ func (h *Helper) dispatch(uid uint32, req *Request) *Response {
 	}
 	adapter, err := LoadAdapter(h.dir, req.GameID, req.ServerID)
 	if err != nil {
-		if os.IsNotExist(err) {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			return refuse("adapter_not_found", "no adapter registered for this game/server", nil)
+		case errors.Is(err, ErrAdapterUntrusted):
+			return refuse("adapter_untrusted", err.Error(), nil)
+		default:
+			return refuse("adapter_invalid", err.Error(), nil)
 		}
-		return refuse("adapter_not_found", "adapter is not registered or invalid: "+err.Error(), nil)
 	}
 	allowedAudit := func() *Response {
 		if aerr := h.audit(auditForReq(req, uid, "allowed", "")); aerr != nil {
@@ -391,6 +396,19 @@ func (h *Helper) dispatch(uid uint32, req *Request) *Response {
 	}
 
 	switch req.Action {
+	case ActionStatus:
+		if a := allowedAudit(); a != nil {
+			return a
+		}
+		st := ReadHoldState(adapter)
+		supported := st.Supported
+		resp := &Response{ID: req.ID, Action: req.Action, OK: true, Result: &Result{
+			Hold: st.Held, HoldSupported: &supported, HoldUnknown: st.Unknown,
+			HoldError: st.Error, HoldActor: st.Actor, HoldReason: st.Reason, HoldAt: st.At,
+		}}
+		outcomeAudit(resp)
+		return resp
+
 	case ActionProbe:
 		if len(adapter.Probe) == 0 {
 			return refuse("unsupported_action", "probe is not configured", []string{"unsupported"})

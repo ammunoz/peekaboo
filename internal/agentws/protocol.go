@@ -43,9 +43,14 @@ const (
 )
 
 var (
-	opaqueIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	gameIDRe   = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
+	opaqueIDRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	gameIDRe      = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
+	addonCommitRe = regexp.MustCompile(`^[0-9a-fA-F]{1,64}$`)
 )
+
+func validAddonCommit(commit string) bool {
+	return commit == "" || commit == "dev" || addonCommitRe.MatchString(commit)
+}
 
 func validateIDs(gameID, serverID string) error {
 	if !gameIDRe.MatchString(gameID) {
@@ -130,9 +135,11 @@ type BuildBody struct {
 	Engine     string `json:"engine"`
 }
 
-// AddonBody is the addon identity in hello.
+// AddonBody is the addon identity in hello. Commit is additive and optional:
+// older addons omit it and older services ignore it.
 type AddonBody struct {
 	Version string `json:"version"`
+	Commit  string `json:"commit,omitempty"`
 }
 
 // InstanceBody is the process identity in hello.

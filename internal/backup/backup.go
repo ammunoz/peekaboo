@@ -161,33 +161,96 @@ func CreateBackup(ctx context.Context, cfg Config) (string, error) {
 		}
 		final = filepath.Join(cfg.Dir, fmt.Sprintf("peekaboo-%s-%d.db.zst", stamp, i))
 	}
-	out, err := os.OpenFile(final, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	// Write under dot-prefixed temp names and rename into place only when
+	// complete: readers (rotate, the Compose freshness check, the backup hook)
+	// treat any visible peekaboo-*.db.zst as a finished archive. The sidecar
+	// goes first so a visible archive always has its checksum beside it.
+	archTmp, err := os.CreateTemp(cfg.Dir, ".peekaboo-backup-*.db.zst")
+	if err != nil {
+		return "", fmt.Errorf("backup: create archive temp: %w", err)
+	}
+	archTmpPath := archTmp.Name()
+	archTmp.Close()
+	os.Remove(archTmpPath) // reopen with exact mode below
+	sidecarTmpPath := ""
+	cleanup := func() {
+		os.Remove(archTmpPath)
+		os.Remove(sidecarTmpPath)
+	}
+	out, err := os.OpenFile(archTmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("backup: create archive: %w", err)
 	}
 	if err := compressFile(tmpPath, out); err != nil {
 		out.Close()
-		os.Remove(final)
+		os.Remove(archTmpPath)
 		return "", err
 	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		os.Remove(archTmpPath)
+		return "", fmt.Errorf("backup: sync archive: %w", err)
+	}
 	if err := out.Close(); err != nil {
-		os.Remove(final)
+		os.Remove(archTmpPath)
 		return "", fmt.Errorf("backup: close archive: %w", err)
 	}
-	sum, err := fileSHA256(final)
+	sum, err := fileSHA256(archTmpPath)
 	if err != nil {
-		os.Remove(final)
+		os.Remove(archTmpPath)
 		return "", err
 	}
 	sidecar := final + ".sha256"
-	if err := os.WriteFile(sidecar, []byte(sum+"  "+filepath.Base(final)+"\n"), 0o600); err != nil {
-		os.Remove(final)
+	sc, err := os.CreateTemp(cfg.Dir, ".peekaboo-sidecar-*")
+	if err != nil {
+		os.Remove(archTmpPath)
+		return "", fmt.Errorf("backup: create sidecar temp: %w", err)
+	}
+	sidecarTmpPath = sc.Name()
+	if _, err := sc.WriteString(sum + "  " + filepath.Base(final) + "\n"); err != nil {
+		sc.Close()
+		cleanup()
 		return "", fmt.Errorf("backup: write sidecar: %w", err)
 	}
+	if err := sc.Sync(); err != nil {
+		sc.Close()
+		cleanup()
+		return "", fmt.Errorf("backup: sync sidecar: %w", err)
+	}
+	if err := sc.Close(); err != nil {
+		cleanup()
+		return "", fmt.Errorf("backup: close sidecar: %w", err)
+	}
+	if err := os.Chmod(sidecarTmpPath, 0o600); err != nil {
+		cleanup()
+		return "", fmt.Errorf("backup: chmod sidecar: %w", err)
+	}
+	if err := os.Rename(sidecarTmpPath, sidecar); err != nil {
+		cleanup()
+		return "", fmt.Errorf("backup: publish sidecar: %w", err)
+	}
+	sidecarTmpPath = ""
+	if err := os.Rename(archTmpPath, final); err != nil {
+		os.Remove(archTmpPath)
+		return "", fmt.Errorf("backup: publish archive: %w", err)
+	}
+	archTmpPath = ""
+	// Best effort: the files are already published and durable; a sync
+	// failure here must not report a finished backup as failed.
+	_ = syncDir(cfg.Dir)
 	if err := rotate(cfg.Dir, cfg.KeepDaily); err != nil {
 		return "", err
 	}
 	return final, nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 func compressFile(src string, dst io.Writer) error {
@@ -239,17 +302,47 @@ func rotate(dir string, keep int) error {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	if len(names) <= keep {
-		return nil
-	}
-	for _, n := range names[keep:] {
-		p := filepath.Join(dir, n)
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("backup: rotate remove %s: %w", n, err)
+	if len(names) > keep {
+		for _, n := range names[keep:] {
+			p := filepath.Join(dir, n)
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("backup: rotate remove %s: %w", n, err)
+			}
+			_ = os.Remove(p + ".sha256")
 		}
-		_ = os.Remove(p + ".sha256")
 	}
+	sweepOrphans(dir, entries)
 	return nil
+}
+
+// sweepOrphans removes leftovers from an interrupted backup: dot-prefixed
+// temp files and sidecars without an archive. Only files an hour old are
+// touched, so a backup running in another process is never disturbed.
+func sweepOrphans(dir string, entries []os.DirEntry) {
+	present := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			present[e.Name()] = true
+		}
+	}
+	cutoff := time.Now().Add(-time.Hour)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		n := e.Name()
+		isTemp := strings.HasPrefix(n, ".peekaboo-")
+		isOrphanSidecar := strings.HasSuffix(n, ".db.zst.sha256") &&
+			strings.HasPrefix(n, "peekaboo-") && !present[strings.TrimSuffix(n, ".sha256")]
+		if !isTemp && !isOrphanSidecar {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, n))
+	}
 }
 
 // VerifyResult describes a verified archive.

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peekaboo.local/contracts/alert-webhook.schema.json",
+  "title": "peekaboo alert webhook body",
+  "description": "JSON POSTed to the optional alert webhook when an alert transitions state, and to the configured URL by `peekaboo alerts test-webhook`. It carries no player data, alert message, metric value or error text. at is Unix time in milliseconds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "game_id", "server_id", "kind", "severity", "state", "at"],
+  "properties": {
+    "schema": { "const": 1 },
+    "game_id": { "type": "string" },
+    "server_id": { "type": "string" },
+    "kind": { "type": "string", "description": "Alert rule kind, or test for the test command." },
+    "severity": { "type": "string" },
+    "state": { "type": "string", "description": "Alert state (pending, firing, acknowledged, resolved), or test for the test command." },
+    "at": { "type": "integer", "description": "Event time in Unix milliseconds." }
+  }
+}

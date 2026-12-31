@@ -40,6 +40,7 @@ type Config struct {
 	DB                DB              `toml:"db"`
 	Retention         Retention       `toml:"retention"`
 	Backup            Backup          `toml:"backup"`
+	Alerts            Alerts          `toml:"alerts"`
 	Games             map[string]Game `toml:"games"`
 	DevCfg            DevConfig       `toml:"dev_grants"`
 }
@@ -66,6 +67,40 @@ type Retention struct {
 type Backup struct {
 	Dir       string `toml:"dir"`
 	KeepDaily int    `toml:"keep_daily"`
+}
+
+// Alerts holds alert notification settings. Either WebhookURL or
+// WebhookURLFile may be set; setting both is an error. An empty value disables
+// the alert webhook.
+type Alerts struct {
+	WebhookURL     string `toml:"webhook_url"`
+	WebhookURLFile string `toml:"webhook_url_file"`
+}
+
+// ResolveWebhookURL returns the effective webhook URL. When webhook_url_file
+// is configured, the file is read and its contents trimmed. The error never
+// includes the URL value.
+func (a Alerts) ResolveWebhookURL() (string, error) {
+	raw := strings.TrimSpace(a.WebhookURL)
+	file := strings.TrimSpace(a.WebhookURLFile)
+	if raw != "" && file != "" {
+		return "", errors.New("config: alerts: set only one of webhook_url or webhook_url_file")
+	}
+	if raw != "" {
+		return raw, nil
+	}
+	if file == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("config: alerts.webhook_url_file: %w", err)
+	}
+	resolved := strings.TrimSpace(string(data))
+	if resolved == "" {
+		return "", errors.New("config: alerts.webhook_url_file: file is empty")
+	}
+	return resolved, nil
 }
 
 // Game holds per-game settings.
@@ -154,8 +189,12 @@ func Parse(data []byte) (Config, error) {
 		return Config{}, fmt.Errorf("config: decode: %w", err)
 	}
 	cfg := Default()
-	if _, err := toml.Decode(buf.String(), &cfg); err != nil {
+	md, err := toml.Decode(buf.String(), &cfg)
+	if err != nil {
 		return Config{}, fmt.Errorf("config: decode: %w", err)
+	}
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		return Config{}, fmt.Errorf("config: unknown key %q", undecoded[0].String())
 	}
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
@@ -225,6 +264,13 @@ func (c *Config) Validate() error {
 	if c.TailscaleProtocol != TailscaleProtocolHTTPS && c.TailscaleProtocol != TailscaleProtocolHTTP {
 		return fmt.Errorf("config: tailscale_protocol: must be %q or %q", TailscaleProtocolHTTPS, TailscaleProtocolHTTP)
 	}
+	if webhookURL, err := c.Alerts.ResolveWebhookURL(); err != nil {
+		return err
+	} else if webhookURL != "" {
+		if err := validateWebhookURL(webhookURL, c.Dev); err != nil {
+			return err
+		}
+	}
 	for id, g := range c.Games {
 		if !ValidGameID(id) {
 			return fmt.Errorf("config: games.%s: invalid game id", id)
@@ -286,6 +332,26 @@ func validateHost(h string) error {
 			return nil
 		}
 		return fmt.Errorf("invalid host %q", h)
+	}
+	return nil
+}
+
+func validateWebhookURL(raw string, dev bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return errors.New("config: alerts: webhook URL must be an absolute https URL")
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !dev {
+			return errors.New("config: alerts: webhook URL must use https unless dev = true")
+		}
+	default:
+		if dev {
+			return errors.New("config: alerts: webhook URL must use http or https")
+		}
+		return errors.New("config: alerts: webhook URL must use https unless dev = true")
 	}
 	return nil
 }

@@ -67,6 +67,8 @@ export interface OverviewServer {
   connected: boolean;
   app_version: string;
   build_id: string;
+  addon_version: string;
+  addon_commit: string;
   manifest_hash: string;
   drift: boolean;
   run_id: string;
@@ -85,6 +87,35 @@ export interface Host {
   mem_used_bytes: number;
   disk_total_bytes: number;
   disk_free_bytes: number;
+}
+
+export interface UpdateHostTools {
+  version: string;
+  commit: string;
+  matches: boolean | null;
+}
+
+export interface BackupHookStatus {
+  status: "missing" | "ok" | "invalid" | string;
+  result?: string;
+  archive?: string;
+  last_success_at?: string;
+  finished_at?: string;
+  message?: string;
+  stale?: boolean;
+  error?: string;
+}
+
+export interface UpdateStatusResponse {
+  status: "missing" | "ok" | "invalid" | string;
+  result?: string;
+  digest?: string;
+  previous_digest?: string;
+  finished_at?: string;
+  tailscale?: string;
+  host_tools?: UpdateHostTools | null;
+  backup_hook?: BackupHookStatus;
+  error?: string;
 }
 
 export interface OverviewCounts {
@@ -121,6 +152,8 @@ export interface ServerInfo {
   run_id: string;
   app_version: string;
   build_id: string;
+  addon_version: string;
+  addon_commit: string;
   last_seen_at: number;
   last_heartbeat: number;
   gauges: Record<string, number> | null;
@@ -762,6 +795,12 @@ export interface OpsExecResult {
   duration_ms?: number;
   probe?: OpsProbe;
   hold?: boolean | null;
+  hold_supported?: boolean;
+  hold_unknown?: boolean;
+  hold_error?: string;
+  hold_actor?: string;
+  hold_reason?: string;
+  hold_at?: number;
   [key: string]: unknown;
 }
 
@@ -796,6 +835,11 @@ export interface OpsOverview {
   helper_available: boolean;
   capabilities: OpsCapabilities;
   hold: boolean | null;
+  hold_unknown?: boolean;
+  hold_error?: string;
+  hold_actor?: string;
+  hold_reason?: string;
+  hold_at?: number;
   last_probe: OpsProbeSummary | null;
   recent_jobs: OpsJob[];
 }
@@ -1052,6 +1096,8 @@ const MESSAGES: Record<string, string> = {
   confirmation_required: "The confirmation phrase does not match.",
   invalid_idempotency_key: "The request key was not valid.",
   adapter_not_registered: "No adapter is registered for this server.",
+  adapter_untrusted: "The adapter file is not trusted. Check its owner and permissions.",
+  adapter_invalid: "The adapter file is invalid. Check its syntax and settings.",
   not_dedicated: "Operations require a dedicated server.",
   server_not_ok: "The server is not healthy; commands are only sent when health is ok.",
   too_many_pending: "Too many commands are pending for this server.",
@@ -1436,6 +1482,10 @@ export const api = {
 
   getOpsJob(gameId: string, jobId: string): Promise<OpsJob> {
     return request<OpsJob>(`/api/v1/games/${enc(gameId)}/ops/jobs/${enc(jobId)}`);
+  },
+
+  getUpdateStatus(): Promise<UpdateStatusResponse> {
+    return request<UpdateStatusResponse>("/api/v1/update-status");
   },
   // --- alerts ---------------------------------------------------------------
 

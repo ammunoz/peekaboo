@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, apiErrorMessage } from "../api";
-import type { ErrorGroup, NavGame, OverviewServer, ServerInfo } from "../api";
+import type { BackupHookStatus, ErrorGroup, NavGame, OverviewServer, ServerInfo, UpdateStatusResponse } from "../api";
 import {
   Button,
   Card,
@@ -27,6 +27,7 @@ import {
   fmtNum,
   fmtPct,
   fmtValue,
+  humanizeId,
   plural,
   shortHash,
 } from "../format";
@@ -63,6 +64,15 @@ function ServerHealthCard({ srv, now }: { srv: OverviewServer; now: number }) {
         {srv.build_id && (
           <span>
             Build <b class="mono">{srv.build_id}</b>
+          </span>
+        )}
+        {(srv.addon_version || srv.addon_commit) && (
+          <span>
+            Addon{" "}
+            <b class="mono">
+              {srv.addon_version || "—"}
+              {srv.addon_commit ? ` · ${srv.addon_commit === "dev" ? "dev" : srv.addon_commit.slice(0, 7)}` : ""}
+            </b>
           </span>
         )}
         <span title={hb ? fmtDateTime(hb) : undefined}>
@@ -139,6 +149,268 @@ function HostCard({ host }: { host: import("../api").Host }) {
   );
 }
 
+function updateResultLabel(result: string): string {
+  switch (result) {
+    case "updated":
+      return "Updated";
+    case "unchanged":
+      return "Unchanged";
+    case "pinned":
+      return "Pinned by hand";
+    case "rolled_back":
+      return "Rolled back";
+    case "rollback_failed":
+      return "Rollback failed";
+    case "failed_rolled_back":
+      return "Failed and rolled back";
+    case "offline":
+      return "Offline";
+    case "error":
+      return "Update error";
+    default:
+      return humanizeId(result || "unknown");
+  }
+}
+
+function updateResultTone(result: string): "ok" | "warn" | "crit" | "neutral" {
+  if (result === "updated") return "ok";
+  if (result === "unchanged" || result === "pinned") return "neutral";
+  if (result === "rollback_failed" || result === "failed_rolled_back" || result === "error") return "crit";
+  return "warn";
+}
+
+function BackupHookSection(props: { hook: BackupHookStatus | undefined; now: number }) {
+  const { hook, now } = props;
+  if (!hook || hook.status === "missing") return null;
+  if (hook.status === "invalid") {
+    return (
+      <>
+        <div class="small dim">Off-site backup copies</div>
+        <div class="notice warn" role="status">
+          <Icon name="alert" />
+          <div class="grow">
+            <div class="notice-title">Backup copy status could not be read</div>
+            <div class="notice-text">{hook.error || "The backup hook status file is invalid."}</div>
+          </div>
+        </div>
+      </>
+    );
+  }
+  const result = hook.result || "";
+  const failed = result === "failed" || result === "error";
+  const lastMs = Date.parse(hook.last_success_at || "");
+  const finishedMs = Date.parse(hook.finished_at || "");
+  if (failed) {
+    return (
+      <>
+        <div class="small dim">Off-site backup copies</div>
+        <div class="notice crit" role="alert">
+          <Icon name="alert" />
+          <div class="grow">
+            <div class="notice-title">Off-site backup copy failed</div>
+            {hook.message && <div class="notice-text">{hook.message}</div>}
+          </div>
+        </div>
+        {hook.last_success_at && (
+          <div class="facts">
+            <div class="fact">
+              <span>Last copied</span>
+              <b title={fmtDateTime(Number.isNaN(lastMs) ? 0 : lastMs)}>
+                {!Number.isNaN(lastMs) ? fmtAgo(lastMs, now) : hook.last_success_at}
+              </b>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+  const tone = result === "delivered" ? "ok" : "neutral";
+  const label =
+    result === "delivered" ? "Copied off host" : result === "unchanged" ? "No new backup" : humanizeId(result || "unknown");
+  return (
+    <>
+      <div class="small dim">Off-site backup copies</div>
+      {hook.stale && (
+        <div class="notice warn" role="status">
+          <Icon name="alert" />
+          <div class="grow">
+            <div class="notice-title">No off-site backup copy has succeeded in over 36 hours</div>
+            <div class="notice-text">Check the host backup hook and its journal.</div>
+          </div>
+        </div>
+      )}
+      <div class="row">
+        <Pill tone={tone} tiny dot>
+          {label}
+        </Pill>
+      </div>
+      <div class="facts">
+        {hook.archive && (
+          <div class="fact">
+            <span>Archive</span>
+            <b class="mono fact-val">{hook.archive}</b>
+          </div>
+        )}
+        {hook.last_success_at && (
+          <div class="fact">
+            <span>Last copied</span>
+            <b title={fmtDateTime(Number.isNaN(lastMs) ? 0 : lastMs)}>
+              {!Number.isNaN(lastMs) ? fmtAgo(lastMs, now) : hook.last_success_at}
+            </b>
+          </div>
+        )}
+        {hook.finished_at && (
+          <div class="fact">
+            <span>Finished</span>
+            <b title={fmtDateTime(Number.isNaN(finishedMs) ? 0 : finishedMs)}>
+              {!Number.isNaN(finishedMs) ? fmtAgo(finishedMs, now) : hook.finished_at}
+            </b>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function UpdateCard(props: { upd: { data: UpdateStatusResponse | null; error: unknown; reload: () => void }; now: number }) {
+  const { upd, now } = props;
+  const data = upd.data;
+  if (upd.error && !data) {
+    return (
+      <Card title="Image updates" sub="Last automatic Docker image update">
+        <ErrorNotice message={apiErrorMessage(upd.error)} onRetry={upd.reload} />
+      </Card>
+    );
+  }
+  if (!data) {
+    return (
+      <Card title="Image updates" sub="Last automatic Docker image update">
+        <Loading label="Loading update status…" />
+      </Card>
+    );
+  }
+  if (data.status === "missing") {
+    return (
+      <Card title="Image updates" sub="Last automatic Docker image update">
+        <div class="stack">
+          <EmptyNote>No updater is installed (or its status folder is not mounted). Automatic updates are off.</EmptyNote>
+          <BackupHookSection hook={data.backup_hook} now={now} />
+        </div>
+      </Card>
+    );
+  }
+  if (data.status === "invalid" || !data.result) {
+    return (
+      <Card title="Image updates" sub="Last automatic Docker image update">
+        <div class="stack">
+          <div class="notice warn" role="status">
+            <Icon name="alert" />
+            <div class="grow">
+              <div class="notice-title">Update status could not be read</div>
+              <div class="notice-text">{data.error || "The updater status file is invalid."}</div>
+            </div>
+          </div>
+          <BackupHookSection hook={data.backup_hook} now={now} />
+        </div>
+      </Card>
+    );
+  }
+  const result = data.result;
+  const failure = result === "rollback_failed" || result === "failed_rolled_back" || result === "error";
+  const warning = result === "rolled_back" || result === "offline";
+  const finishedMs = Date.parse(data.finished_at || "");
+  const ht = data.host_tools || null;
+  return (
+    <Card title="Image updates" sub="Last automatic Docker image update">
+      <div class="stack">
+        {failure && (
+          <div class="notice crit" role="alert">
+            <Icon name="alert" />
+            <div class="grow">
+              <div class="notice-title">{updateResultLabel(result)}</div>
+              <div class="notice-text">
+                {result === "rollback_failed"
+                  ? "The new image failed and the previous image could not be restored. Inspect the stack before the next run."
+                  : "The last automatic update failed. Check the updater journal and status."}
+              </div>
+            </div>
+          </div>
+        )}
+        {warning && (
+          <div class="notice warn" role="status">
+            <Icon name="alert" />
+            <div class="grow">
+              <div class="notice-title">{updateResultLabel(result)}</div>
+              <div class="notice-text">
+                {result === "rolled_back"
+                  ? "A new image failed its check and the previous image was restored."
+                  : "The registry could not be reached; the running image was left unchanged."}
+              </div>
+            </div>
+          </div>
+        )}
+        <div class="row">
+          <Pill tone={updateResultTone(result)} tiny dot>
+            {updateResultLabel(result)}
+          </Pill>
+          {data.tailscale && <span class="small dim">Tailscale: {data.tailscale}</span>}
+        </div>
+        <div class="facts">
+          {data.digest && (
+            <div class="fact">
+              <span>Digest</span>
+              <b class="mono fact-val">{data.digest}</b>
+            </div>
+          )}
+          {data.previous_digest && (
+            <div class="fact">
+              <span>Previous digest</span>
+              <b class="mono fact-val">{data.previous_digest}</b>
+            </div>
+          )}
+          {data.finished_at && (
+            <div class="fact">
+              <span>Finished</span>
+              <b title={fmtDateTime(Number.isNaN(finishedMs) ? 0 : finishedMs)}>
+                {data.finished_at}
+                {!Number.isNaN(finishedMs) ? ` · ${fmtAgo(finishedMs, now)}` : ""}
+              </b>
+            </div>
+          )}
+          {ht && ht.matches === true && (
+            <div class="fact">
+              <span>Host tools</span>
+              <b>Match the service</b>
+            </div>
+          )}
+        </div>
+        {ht && ht.matches === false && (
+          <div class="notice warn">
+            <Icon name="alert" />
+            <div class="grow">
+              <div class="notice-title">Host tools are older than the service</div>
+              <div class="notice-text">
+                Installed {ht.version || "unknown"}
+                {ht.commit ? ` (${ht.commit.slice(0, 7)})` : ""}. Update them with{" "}
+                <span class="mono">peekaboo-update-host-tools VERSION</span>; see{" "}
+                <a
+                  href="https://github.com/ammunoz/peekaboo/blob/main/docs/guides/docker-host.md#updating-host-tools"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Updating host tools
+                </a>
+                .
+              </div>
+            </div>
+          </div>
+        )}
+        <BackupHookSection hook={data.backup_hook} now={now} />
+      </div>
+    </Card>
+  );
+}
+
 function RecentErrors(props: {
   errors: ErrorGroup[];
   openCount: number;
@@ -207,6 +479,7 @@ function ServersTable({ servers, now }: { servers: ServerInfo[]; now: number }) 
           { label: "Health" },
           { label: "Version" },
           { label: "Build" },
+          { label: "Addon" },
           { label: "Capabilities" },
           { label: "Manifest drift" },
           { label: "Last heartbeat" },
@@ -215,6 +488,7 @@ function ServersTable({ servers, now }: { servers: ServerInfo[]; now: number }) 
         {servers.map((s) => {
           const hb = s.last_heartbeat || s.last_seen_at;
           const caps = s.capabilities || [];
+          const addonCommit = s.addon_commit ? (s.addon_commit === "dev" ? "dev" : s.addon_commit.slice(0, 7)) : "";
           return (
             <tr key={s.server_id}>
               <td>
@@ -226,6 +500,16 @@ function ServersTable({ servers, now }: { servers: ServerInfo[]; now: number }) 
               </td>
               <td>{s.app_version || "—"}</td>
               <td class="mono">{s.build_id || "—"}</td>
+              <td>
+                {s.addon_version || addonCommit ? (
+                  <span title={s.addon_commit || undefined}>
+                    <span class="mono">{s.addon_version || "—"}</span>
+                    {addonCommit && <span class="dim"> · {addonCommit}</span>}
+                  </span>
+                ) : (
+                  <span class="dim">—</span>
+                )}
+              </td>
               <td>
                 {caps.length === 0 ? (
                   <span class="dim">None</span>
@@ -277,6 +561,7 @@ export function OverviewScreen({ game, server, tick, now, onOpenCrash }: Overvie
   const ov = useLoad(() => api.getOverview(gameId), [gameId, tick]);
   const sv = useLoad(() => api.getServers(gameId), [gameId, tick]);
   const ts = useLoad(() => api.getTimeseries(gameId, { metric, server, range }), [gameId, tick, metric, server, range]);
+  const upd = useLoad(() => api.getUpdateStatus(), [tick]);
 
   const metrics = ov.data?.metrics || [];
   useEffect(() => {
@@ -461,6 +746,7 @@ export function OverviewScreen({ game, server, tick, now, onOpenCrash }: Overvie
 
         <div class="stack rail">
           <HostCard host={data.host} />
+          <UpdateCard upd={upd} now={now} />
           <Card title="Release" sub="Build the most recent run is using">
             {!rel.started_at && !rel.app_version ? (
               <EmptyNote>No server has reported a build yet.</EmptyNote>

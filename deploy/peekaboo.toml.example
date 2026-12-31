@@ -34,6 +34,16 @@ feedback_days = 365
 dir = "/var/backups/peekaboo"
 keep_daily = 14
 
+# Optional alert webhook: one JSON POST for each alert transition. Leave both
+# keys unset or empty to disable. Set only one. The URL is a secret: it is
+# never logged or shown in the dashboard. Use https outside dev mode.
+# Point it at your own endpoint or an ntfy topic URL; there is no dashboard UI
+# to edit it. Test it with `peekaboo alerts test-webhook --config PATH`.
+[alerts]
+# webhook_url = "https://hooks.example.com/peekaboo-alerts"
+# Or keep the URL in a file (contents trimmed):
+# webhook_url_file = "/etc/peekaboo/alert-webhook-url"
+
 [games.example-game]
 # Cross-origin web builds only. Same-origin builds need nothing here.
 # Example: web_origins = ["https://game.example"]

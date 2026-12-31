@@ -8,11 +8,19 @@ const RING_CAP := 128
 var _mutex := Mutex.new()
 var _ring: Array = []
 var _total := 0
+var _muted_thread_id := -1
+var _muted_errors := 0
 
 func _now_ms() -> int:
 	return int(Time.get_unix_time_from_system() * 1000.0)
 
 func _push_error(function, file, line, code, rationale, editor_notify, error_type, script_backtraces) -> void:
+	_mutex.lock()
+	if _muted_thread_id >= 0 and OS.get_thread_caller_id() == _muted_thread_id:
+		_muted_errors += 1
+		_mutex.unlock()
+		return
+	_mutex.unlock()
 	var stack: Array = []
 	if typeof(script_backtraces) == TYPE_ARRAY:
 		for bt in script_backtraces:
@@ -26,7 +34,7 @@ func _push_error(function, file, line, code, rationale, editor_notify, error_typ
 			else:
 				text = str(bt)
 			if not text.is_empty():
-				stack.append(text.substr(0, 512))
+				stack.append(text)
 	var entry := {
 		"at_ms": _now_ms(),
 		"kind": "error",
@@ -69,5 +77,21 @@ func clear() -> void:
 func total_seen() -> int:
 	_mutex.lock()
 	var n := _total
+	_mutex.unlock()
+	return n
+
+func set_muted_thread(thread_id: int) -> void:
+	_mutex.lock()
+	_muted_thread_id = thread_id
+	_mutex.unlock()
+
+func clear_muted_thread() -> void:
+	_mutex.lock()
+	_muted_thread_id = -1
+	_mutex.unlock()
+
+func muted_errors() -> int:
+	_mutex.lock()
+	var n := _muted_errors
 	_mutex.unlock()
 	return n

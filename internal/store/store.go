@@ -67,6 +67,82 @@ func Open(path string) (*Store, error) {
 	return &Store{path: path, writer: writer, reader: reader}, nil
 }
 
+// OpenReadOnly opens an existing, already-migrated database without writing:
+// no migration, no snapshot, no directory creation, and no new -wal/-shm
+// when none exists. With a live writer, SQLite may still create a -shm beside
+// the writer's -wal. A missing file or a user_version other than
+// MaxMigrationVersion() is an error.
+func OpenReadOnly(path string) (*Store, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("store: database path is required")
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("store: open read-only %s: %w", path, err)
+	}
+	if fi.IsDir() {
+		return nil, fmt.Errorf("store: open read-only %s: is a directory", path)
+	}
+
+	// With no -wal file, an immutable read avoids creating -wal/-shm (which
+	// fails in a read-only directory). While another process holds the
+	// database open, -wal exists and a normal mode=ro connection reads it.
+	_, walErr := os.Stat(path + "-wal")
+	hasWAL := walErr == nil
+	db, err := sql.Open("sqlite", dsnReadOnly(path, !hasWAL))
+	if err != nil {
+		return nil, fmt.Errorf("store: open read-only %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: open read-only %s: %w", path, err)
+	}
+	if !hasWAL {
+		// A writer may have created its WAL between the stat and the open.
+		if _, err := os.Stat(path + "-wal"); err == nil {
+			db.Close()
+			db, err = sql.Open("sqlite", dsnReadOnly(path, false))
+			if err != nil {
+				return nil, fmt.Errorf("store: open read-only %s: %w", path, err)
+			}
+			db.SetMaxOpenConns(1)
+			if err := db.Ping(); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("store: open read-only %s: %w", path, err)
+			}
+		}
+	}
+
+	version, err := userVersion(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if want := MaxMigrationVersion(); version != want {
+		db.Close()
+		return nil, fmt.Errorf("store: database %s has user_version %d, want %d", path, version, want)
+	}
+	// The same read-only pool serves both handles so accidental write calls
+	// fail with query_only instead of panicking on a nil writer; Close closes
+	// it once.
+	return &Store{path: path, writer: db, reader: db}, nil
+}
+
+func dsnReadOnly(path string, immutable bool) string {
+	q := url.Values{}
+	q.Set("mode", "ro")
+	if immutable {
+		q.Set("immutable", "1")
+	}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	q.Add("_pragma", "foreign_keys(1)")
+	q.Add("_pragma", "cache_size(-4000)")
+	u := url.URL{Path: path}
+	return "file:" + u.EscapedPath() + "?" + q.Encode()
+}
+
 func dsn(path string, writer bool) string {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
@@ -95,6 +171,9 @@ func openPool(path string, writer bool) (*sql.DB, error) {
 
 // Close closes the writer and reader pools.
 func (s *Store) Close() error {
+	if s.writer == s.reader {
+		return s.reader.Close()
+	}
 	rerr := s.reader.Close()
 	werr := s.writer.Close()
 	if werr != nil {

@@ -663,6 +663,140 @@ native_lock = "/tmp/lock"
 	}
 }
 
+func TestTrustedOwner(t *testing.T) {
+	cases := []struct {
+		fileUID, euid uint32
+		want          bool
+	}{
+		{0, 0, true},
+		{0, 1000, true},
+		{0, 65534, true},
+		{1000, 1000, true},
+		{1001, 1000, false},
+		{1000, 0, false},
+		{1, 0, false},
+	}
+	for _, tc := range cases {
+		if got := trustedOwner(tc.fileUID, tc.euid); got != tc.want {
+			t.Errorf("trustedOwner(%d, %d) = %v, want %v", tc.fileUID, tc.euid, got, tc.want)
+		}
+	}
+}
+
+func TestRootOwnedFileIsTrusted(t *testing.T) {
+	const path = "/etc/passwd"
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Skipf("%s unavailable: %v", path, err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 || info.Mode().Perm()&0o022 != 0 {
+		t.Skipf("%s is not a root-owned, root-writable file here", path)
+	}
+	if err := CheckFileTrust(path); err != nil {
+		t.Fatalf("CheckFileTrust(%s) = %v, want nil", path, err)
+	}
+	data, err := ReadTrustedFile(path)
+	if err != nil {
+		t.Fatalf("ReadTrustedFile(%s) = %v, want nil", path, err)
+	}
+	if len(data) == 0 || !strings.Contains(string(data), ":") {
+		t.Fatalf("ReadTrustedFile(%s) returned %d bytes", path, len(data))
+	}
+}
+
+func TestAdapterTrustAndTypedErrors(t *testing.T) {
+	valid := `
+[adapter]
+game_id = "minimal-game"
+server_id = "prod"
+`
+	// Missing file is fs.ErrNotExist.
+	dir := t.TempDir()
+	if _, err := LoadAdapter(dir, "minimal-game", "prod"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing adapter error = %v, want not exist", err)
+	}
+
+	// Symlink is untrusted (and ReadTrustedFile refuses it).
+	realPath := filepath.Join(dir, "real.toml")
+	if err := os.WriteFile(realPath, []byte(valid), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "minimal-game.prod.toml")
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAdapter(dir, "minimal-game", "prod"); !errors.Is(err, ErrAdapterUntrusted) {
+		t.Fatalf("symlink adapter error = %v, want ErrAdapterUntrusted", err)
+	}
+	if _, err := ReadTrustedFile(linkPath); !errors.Is(err, ErrAdapterUntrusted) {
+		t.Fatalf("symlink ReadTrustedFile error = %v, want ErrAdapterUntrusted", err)
+	}
+	_ = os.Remove(linkPath)
+
+	// Group-writable file is untrusted.
+	writeAdapterFile(t, dir, "minimal-game", "prod", valid)
+	writable := filepath.Join(dir, "minimal-game.prod.toml")
+	if err := os.Chmod(writable, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAdapter(dir, "minimal-game", "prod"); !errors.Is(err, ErrAdapterUntrusted) {
+		t.Fatalf("writable adapter error = %v, want ErrAdapterUntrusted", err)
+	}
+	if err := os.Chmod(writable, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Oversized file is invalid.
+	big := filepath.Join(dir, "big.toml")
+	if err := os.WriteFile(big, []byte(strings.Repeat("a", 256*1024+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTrustedFile(big); !errors.Is(err, ErrAdapterInvalid) {
+		t.Fatalf("oversized ReadTrustedFile error = %v, want ErrAdapterInvalid", err)
+	}
+	_ = os.Remove(big)
+
+	// Invalid TOML is invalid.
+	writeAdapterFile(t, dir, "minimal-game", "prod", "not = [")
+	if _, err := LoadAdapter(dir, "minimal-game", "prod"); !errors.Is(err, ErrAdapterInvalid) {
+		t.Fatalf("invalid adapter error = %v, want ErrAdapterInvalid", err)
+	}
+	// Valid TOML with mismatched ids is invalid.
+	writeAdapterFile(t, dir, "minimal-game", "prod", `
+[adapter]
+game_id = "other-game"
+server_id = "prod"
+`)
+	if _, err := LoadAdapter(dir, "minimal-game", "prod"); !errors.Is(err, ErrAdapterInvalid) {
+		t.Fatalf("mismatched ids error = %v, want ErrAdapterInvalid", err)
+	}
+}
+
+func TestHelperAdapterErrorsTyped(t *testing.T) {
+	dir := t.TempDir()
+	writeAdapterFile(t, dir, "minimal-game", "bad", "not = [")
+	writable := filepath.Join(dir, "minimal-game.unsafe.toml")
+	if err := os.WriteFile(writable, []byte("[adapter]\ngame_id = \"minimal-game\"\nserver_id = \"unsafe\"\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(writable, 0o666)
+	sock := startHelper(t, dir, []uint32{currentUID()}, io.Discard)
+
+	resp := send(t, sock, Request{ID: "e1", GameID: "minimal-game", ServerID: "bad", Action: ActionProbe})
+	if resp.OK || resp.Error != "adapter_invalid" || resp.Message == "" {
+		t.Fatalf("invalid adapter = %+v", resp)
+	}
+	resp = send(t, sock, Request{ID: "e2", GameID: "minimal-game", ServerID: "unsafe", Action: ActionProbe})
+	if resp.OK || resp.Error != "adapter_untrusted" || resp.Message == "" {
+		t.Fatalf("untrusted adapter = %+v", resp)
+	}
+	resp = send(t, sock, Request{ID: "e3", GameID: "minimal-game", ServerID: "missing", Action: ActionProbe})
+	if resp.OK || resp.Error != "adapter_not_found" {
+		t.Fatalf("missing adapter = %+v", resp)
+	}
+}
+
 func TestAdapterProbeOnlyNeverMutates(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "mutated")
@@ -715,6 +849,30 @@ probe = [%q]
 	}
 	if _, _, oerr := RunProbeForAdapter(a); oerr == nil {
 		t.Fatal("expected oversized probe output to fail")
+	}
+}
+
+func TestParseProbeDraining(t *testing.T) {
+	p, err := ParseProbe([]byte(`{"unit":"active","version":"1","drained":true,"draining":true,"pending":null,"previous":"","detail":""}`))
+	if err != nil {
+		t.Fatalf("ParseProbe with draining: %v", err)
+	}
+	if p.Draining == nil || !*p.Draining {
+		t.Fatalf("draining = %v, want true", p.Draining)
+	}
+	p, err = ParseProbe([]byte(probeOK))
+	if err != nil {
+		t.Fatalf("ParseProbe without draining: %v", err)
+	}
+	if p.Draining != nil {
+		t.Fatalf("draining = %v, want nil when absent", *p.Draining)
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "draining") {
+		t.Fatalf("absent draining should be omitted: %s", raw)
 	}
 }
 
@@ -802,5 +960,190 @@ probe = [%q]
 	}
 	if count == 0 {
 		t.Fatal("no audit lines written")
+	}
+}
+
+func TestUnreadableAdapterIsUntrusted(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	path := filepath.Join(t.TempDir(), "g.s.toml")
+	if err := os.WriteFile(path, []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTrustedFile(path); !errors.Is(err, ErrAdapterUntrusted) {
+		t.Fatalf("ReadTrustedFile = %v, want ErrAdapterUntrusted", err)
+	}
+}
+
+func TestAdapterSyntaxVsCommandExistence(t *testing.T) {
+	body := []byte(`
+[adapter]
+game_id = "minimal-game"
+server_id = "prod"
+probe = ["/no/such/probe"]
+
+[actions.restart]
+argv = ["/no/such/restart"]
+`)
+	if _, err := ParseAdapterSyntax(body, "test.toml"); err != nil {
+		t.Fatalf("ParseAdapterSyntax = %v, want nil", err)
+	}
+	if _, err := ParseAdapter(body, "test.toml"); !errors.Is(err, ErrAdapterInvalid) {
+		t.Fatalf("ParseAdapter missing command error = %v, want ErrAdapterInvalid", err)
+	}
+	dir := t.TempDir()
+	writeAdapterFile(t, dir, "minimal-game", "prod", string(body))
+	if _, err := LoadAdapterSyntax(dir, "minimal-game", "prod"); err != nil {
+		t.Fatalf("LoadAdapterSyntax = %v, want nil", err)
+	}
+	if _, err := LoadAdapter(dir, "minimal-game", "prod"); !errors.Is(err, ErrAdapterInvalid) {
+		t.Fatalf("LoadAdapter missing command error = %v, want ErrAdapterInvalid", err)
+	}
+	m := New(Config{AdaptersDir: dir})
+	a, oerr := m.Adapter("minimal-game", "prod")
+	if oerr != nil || a == nil {
+		t.Fatalf("service Manager.Adapter = %+v, %v", a, oerr)
+	}
+	if !a.Capabilities().Restart || !a.Capabilities().Probe {
+		t.Fatalf("service capabilities = %+v", a.Capabilities())
+	}
+	// The helper still validates commands and rejects the adapter.
+	sock := startHelper(t, dir, []uint32{currentUID()}, io.Discard)
+	resp := send(t, sock, Request{ID: "s1", GameID: "minimal-game", ServerID: "prod", Action: ActionProbe})
+	if resp.OK || resp.Error != "adapter_invalid" {
+		t.Fatalf("helper missing command = %+v", resp)
+	}
+}
+
+func TestHelperStatusReadOnlyHoldState(t *testing.T) {
+	dir := t.TempDir()
+	work := t.TempDir()
+	holdFile := filepath.Join(work, "deploy.hold")
+	lockFile := filepath.Join(work, "deploy.lock")
+	writeAdapterFile(t, dir, "minimal-game", "prod", fmt.Sprintf(`
+[adapter]
+game_id = "minimal-game"
+server_id = "prod"
+hold_file = %q
+native_lock = %q
+`, holdFile, lockFile))
+	writeAdapterFile(t, dir, "minimal-game", "nohold", `
+[adapter]
+game_id = "minimal-game"
+server_id = "nohold"
+`)
+	sock := startHelper(t, dir, []uint32{currentUID()}, io.Discard)
+
+	resp := send(t, sock, Request{ID: "s1", GameID: "minimal-game", ServerID: "prod", Action: ActionStatus})
+	if !resp.OK || resp.Result == nil || resp.Result.HoldSupported == nil || !*resp.Result.HoldSupported {
+		t.Fatalf("initial status = %+v", resp)
+	}
+	if resp.Result.Hold == nil || *resp.Result.Hold {
+		t.Fatalf("initial hold = %+v, want false", resp.Result.Hold)
+	}
+	if _, err := os.Stat(holdFile); !os.IsNotExist(err) {
+		t.Fatalf("status action created hold file: %v", err)
+	}
+	if _, err := os.Stat(lockFile); !os.IsNotExist(err) {
+		t.Fatalf("status action created lock file: %v", err)
+	}
+
+	// Set a hold with metadata and verify status reads it without changing it.
+	if err := os.WriteFile(holdFile, []byte(`{"actor":"alice","reason":"maintenance","at":1700000000123}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(holdFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp = send(t, sock, Request{ID: "s2", GameID: "minimal-game", ServerID: "prod", Action: ActionStatus})
+	if !resp.OK || resp.Result == nil || resp.Result.Hold == nil || !*resp.Result.Hold {
+		t.Fatalf("held status = %+v", resp)
+	}
+	if resp.Result.HoldActor != "alice" || resp.Result.HoldReason != "maintenance" || resp.Result.HoldAt != 1700000000123 {
+		t.Fatalf("hold metadata = %+v", resp.Result)
+	}
+	after, err := os.ReadFile(holdFile)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("status changed hold file: before=%q after=%q err=%v", before, after, err)
+	}
+
+	// No hold support is a successful status with supported=false.
+	resp = send(t, sock, Request{ID: "s3", GameID: "minimal-game", ServerID: "nohold", Action: ActionStatus})
+	if !resp.OK || resp.Result == nil || resp.Result.HoldSupported == nil || *resp.Result.HoldSupported || resp.Result.Hold != nil {
+		t.Fatalf("unsupported status = %+v", resp)
+	}
+}
+
+func startFixedHelper(t *testing.T, response string) string {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "fake.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+				buf := make([]byte, 4096)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte(response + "\n"))
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+	})
+	return sock
+}
+
+func TestHoldStateHelperAndOldHelperFallback(t *testing.T) {
+	work := t.TempDir()
+	holdFile := filepath.Join(work, "hold")
+	lockFile := filepath.Join(work, "lock")
+	adapter := &Adapter{GameID: "minimal-game", ServerID: "prod", HoldFile: holdFile, NativeLock: lockFile}
+
+	// New helper status says held even though the local folder has no hold.
+	sock := startFixedHelper(t, `{"id":"x","ok":true,"action":"status","result":{"duration_ms":0,"hold":true,"hold_supported":true,"hold_actor":"helper","hold_reason":"r","hold_at":42}}`)
+	m := New(Config{SocketPath: sock})
+	m.client = NewClient(sock)
+	st := m.holdState(context.Background(), adapter, "minimal-game", "prod", "op")
+	if !st.Supported || st.Held == nil || !*st.Held || st.Actor != "helper" || st.At != 42 {
+		t.Fatalf("helper hold state = %+v", st)
+	}
+
+	// Old helper answers unknown_action; fallback sees the existing folder and
+	// reports not held.
+	oldSock := startFixedHelper(t, `{"id":"x","ok":false,"action":"status","error":"unknown_action","message":"unknown action"}`)
+	mOld := New(Config{SocketPath: oldSock})
+	mOld.client = NewClient(oldSock)
+	st = mOld.holdState(context.Background(), adapter, "minimal-game", "prod", "op")
+	if !st.Supported || st.Unknown || st.Held == nil || *st.Held {
+		t.Fatalf("old helper fallback = %+v, want not held", st)
+	}
+	if err := os.WriteFile(holdFile, []byte(`{"actor":"local","reason":"set","at":7}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st = mOld.holdState(context.Background(), adapter, "minimal-game", "prod", "op")
+	if !st.Supported || st.Unknown || st.Held == nil || !*st.Held || st.Actor != "local" || st.At != 7 {
+		t.Fatalf("old helper local held = %+v", st)
+	}
+
+	// Old helper with the hold folder not visible reports unknown, not not-held.
+	missingDir := filepath.Join(t.TempDir(), "missing")
+	missingAdapter := &Adapter{GameID: "minimal-game", ServerID: "prod", HoldFile: filepath.Join(missingDir, "hold"), NativeLock: filepath.Join(missingDir, "lock")}
+	st = mOld.holdState(context.Background(), missingAdapter, "minimal-game", "prod", "op")
+	if !st.Supported || !st.Unknown || st.Held != nil {
+		t.Fatalf("old helper invisible folder = %+v, want unknown", st)
 	}
 }

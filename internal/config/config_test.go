@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -240,5 +241,132 @@ func TestParseDevGrants(t *testing.T) {
 	}
 	if _, err := ParseDevGrants([]string{"bob:viewer"}); err == nil {
 		t.Fatal("expected error for wildcard non-owner")
+	}
+}
+
+func TestConfigAlertsWebhookValidation(t *testing.T) {
+	const secret = "https://hooks.example.com/secret-token?key=TOPSECRET"
+
+	// Neither set: disabled.
+	cfg, err := Parse([]byte(`dev = true`))
+	if err != nil {
+		t.Fatalf("Parse without alerts: %v", err)
+	}
+	if got, err := cfg.Alerts.ResolveWebhookURL(); err != nil || got != "" {
+		t.Fatalf("empty alerts = %q, %v; want disabled", got, err)
+	}
+
+	// https URL outside dev is accepted.
+	cfg, err = Parse([]byte(`
+tailscale_host = "vps.example.ts.net:8443"
+[alerts]
+webhook_url = "` + secret + `"
+`))
+	if err != nil {
+		t.Fatalf("Parse https webhook: %v", err)
+	}
+	if got, err := cfg.Alerts.ResolveWebhookURL(); err != nil || got != secret {
+		t.Fatalf("resolved webhook = %q, %v", got, err)
+	}
+
+	// http URL outside dev is rejected, without echoing the URL.
+	_, err = Parse([]byte(`
+tailscale_host = "vps.example.ts.net:8443"
+[alerts]
+webhook_url = "http://hooks.example.com/secret-token"
+`))
+	if err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("http outside dev = %v, want https error", err)
+	}
+	if strings.Contains(err.Error(), "secret-token") {
+		t.Fatalf("config error leaked webhook URL: %v", err)
+	}
+
+	// Both http and https are accepted in dev.
+	for _, u := range []string{"http://127.0.0.1:9000/hook", "https://hooks.example.com/hook"} {
+		if _, err := Parse([]byte("dev = true\n[alerts]\nwebhook_url = \"" + u + "\"\n")); err != nil {
+			t.Fatalf("dev webhook %q: %v", u, err)
+		}
+	}
+	// Other schemes are rejected even in dev.
+	if _, err := Parse([]byte("dev = true\n[alerts]\nwebhook_url = \"ftp://example.com/hook\"\n")); err == nil {
+		t.Fatal("ftp webhook in dev should fail")
+	}
+	// Missing host is rejected.
+	if _, err := Parse([]byte("dev = true\n[alerts]\nwebhook_url = \"https://\"\n")); err == nil {
+		t.Fatal("webhook without host should fail")
+	}
+
+	// Both fields set is an error, even in dev.
+	_, err = Parse([]byte(`
+dev = true
+[alerts]
+webhook_url = "https://hooks.example.com/a"
+webhook_url_file = "/tmp/hook-url"
+`))
+	if err == nil || !strings.Contains(err.Error(), "only one") {
+		t.Fatalf("both set = %v, want only-one error", err)
+	}
+
+	// File contents are trimmed, and the file URL is validated.
+	dir := t.TempDir()
+	goodFile := dir + "/hook-url"
+	if err := os.WriteFile(goodFile, []byte("  \n"+secret+"\t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Parse([]byte(`
+dev = true
+[alerts]
+webhook_url_file = "` + goodFile + `"
+`))
+	if err != nil {
+		t.Fatalf("Parse webhook_url_file: %v", err)
+	}
+	if got, err := cfg.Alerts.ResolveWebhookURL(); err != nil || got != secret {
+		t.Fatalf("resolved file webhook = %q, %v", got, err)
+	}
+
+	// Missing file.
+	if _, err := Parse([]byte("dev = true\n[alerts]\nwebhook_url_file = \"" + dir + "/missing\"\n")); err == nil {
+		t.Fatal("missing webhook_url_file should fail")
+	}
+	// Empty file and whitespace-only file.
+	for name, body := range map[string]string{"empty": "", "spaces": " \n\t\r\n"} {
+		path := dir + "/" + name
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Parse([]byte("dev = true\n[alerts]\nwebhook_url_file = \"" + path + "\"\n")); err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Fatalf("%s webhook_url_file = %v, want empty error", name, err)
+		}
+	}
+	// http URL from a file outside dev is rejected.
+	httpFile := dir + "/http-url"
+	if err := os.WriteFile(httpFile, []byte("http://hooks.example.com/hook\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Parse([]byte(`
+tailscale_host = "vps.example.ts.net:8443"
+[alerts]
+webhook_url_file = "` + httpFile + `"
+`))
+	if err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("http file outside dev = %v, want https error", err)
+	}
+	if strings.Contains(err.Error(), "hooks.example.com") {
+		t.Fatalf("config error leaked webhook URL from file: %v", err)
+	}
+
+	// [alerts] is accepted; unknown keys inside it and at the top level are rejected.
+	if _, err := Parse([]byte(`
+dev = true
+[alerts]
+webhook_url = "https://hooks.example.com/hook"
+unknown_option = true
+`)); err == nil || !strings.Contains(err.Error(), "unknown key") {
+		t.Fatalf("unknown alerts key = %v, want unknown key error", err)
+	}
+	if _, err := Parse([]byte("dev = true\nno_such_setting = 1\n")); err == nil || !strings.Contains(err.Error(), "unknown key") {
+		t.Fatalf("unknown top-level key = %v, want unknown key error", err)
 	}
 }

@@ -266,10 +266,12 @@ func (s *Server) overviewServers(game *store.Game) []map[string]any {
 		if haveSnap {
 			health = s.hub.HealthOf(snap)
 		}
-		appVersion, buildID := "", ""
+		appVersion, buildID, addonVersion, addonCommit := "", "", "", ""
 		if haveSnap {
 			appVersion = snap.Build.AppVersion
 			buildID = snap.Build.BuildID
+			addonVersion = snap.AddonVersion
+			addonCommit = snap.AddonCommit
 		}
 		drift := srv.Drift != 0
 		if haveSnap && snap.ManifestHash != "" && game.CurrentManifestHash != "" && snap.ManifestHash != game.CurrentManifestHash {
@@ -301,6 +303,8 @@ func (s *Server) overviewServers(game *store.Game) []map[string]any {
 			"connected":      connected,
 			"app_version":    appVersion,
 			"build_id":       buildID,
+			"addon_version":  addonVersion,
+			"addon_commit":   addonCommit,
 			"manifest_hash":  manifestHash,
 			"drift":          drift,
 			"run_id":         runID,
@@ -458,6 +462,7 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		connected, declared := false, false
 		caps := []string{}
 		manifestHash, runID, appVersion, buildID := "", "", "", ""
+		addonVersion, addonCommit := "", ""
 		gauges := map[string]float64{}
 		lastHeartbeat := int64(0)
 		if haveSnap {
@@ -469,6 +474,8 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 			runID = snap.RunID
 			appVersion = snap.Build.AppVersion
 			buildID = snap.Build.BuildID
+			addonVersion = snap.AddonVersion
+			addonCommit = snap.AddonCommit
 			lastHeartbeat = snap.LastHeartbeat
 			for k, v := range snap.Gauges {
 				gauges[k] = v
@@ -492,6 +499,8 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 			"run_id":                runID,
 			"app_version":           appVersion,
 			"build_id":              buildID,
+			"addon_version":         addonVersion,
+			"addon_commit":          addonCommit,
 			"last_seen_at":          srv.LastSeenAt,
 			"last_heartbeat":        lastHeartbeat,
 			"gauges":                gauges,

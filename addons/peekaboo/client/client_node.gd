@@ -7,8 +7,10 @@ extends Node
 signal state_changed(state: String)
 
 const Wire = preload("res://addons/peekaboo/core/wire.gd")
+const BuildInfo = preload("res://addons/peekaboo/core/build_info.gd")
 const Schema = preload("res://addons/peekaboo/core/schema.gd")
 const LogSink = preload("res://addons/peekaboo/core/log_sink.gd")
+const Redactor = preload("res://addons/peekaboo/core/redactor.gd")
 const Consent = preload("res://addons/peekaboo/client/consent.gd")
 const Queue = preload("res://addons/peekaboo/client/queue.gd")
 const Transport = preload("res://addons/peekaboo/client/transport.gd")
@@ -50,7 +52,7 @@ var transport = null
 var clock: Callable = Callable()
 
 var _last_error := ""
-var _redactions: Array = []
+var _redactor = Redactor.new(64)
 var _breadcrumbs: Array = []
 var _last_screen := ""
 var _session_path := ""
@@ -406,11 +408,7 @@ func _record_context() -> Dictionary:
 	}
 
 func _scrub_text(text: String) -> String:
-	var out := text
-	for value in _redactions:
-		if not value.is_empty():
-			out = out.replace(value, "[redacted]")
-	return out
+	return _redactor.scrub_text(text)
 
 func _scrub_value(value, key: String = ""):
 	match typeof(value):
@@ -653,11 +651,7 @@ func set_server_id(new_server_id: String) -> void:
 func redact(value: String) -> void:
 	if not configured or value.is_empty():
 		return
-	if _redactions.has(value):
-		return
-	_redactions.append(value)
-	while _redactions.size() > 64:
-		_redactions.pop_front()
+	_redactor.add(value)
 
 func flush() -> void:
 	if not configured:
@@ -745,6 +739,7 @@ func status() -> Dictionary:
 		"game_id": game_id,
 		"server_id": server_id,
 		"addon_version": Wire.ADDON_VERSION,
+		"addon_commit": BuildInfo.commit(),
 		"schema_hash": "",
 		"capabilities": {},
 		"queued": queued,

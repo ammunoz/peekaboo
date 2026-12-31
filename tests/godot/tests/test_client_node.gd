@@ -375,6 +375,37 @@ func test_feedback_client_redaction_and_anonymous() -> Array:
 		return [false, "normal record context changed by anonymous form: " + str(normal)]
 	return [true, "ok"]
 
+func test_redaction_replaces_longer_values_first_and_json_escaped() -> Array:
+	var fake = FakeTransport.new()
+	_install({"analytics": "opt_out", "diagnostics": "opt_out"}, fake)
+	var node = Facade.node()
+	Facade.redact("abc")
+	Facade.redact("abcdef")
+	Facade.connection_failed("abcdef", "abc", 1)
+	var rec := _find_type(node, "connection_failed")
+	if str(rec["data"]["stage"]) != "[redacted]" or str(rec["data"]["reason"]) != "[redacted]":
+		return [false, "longer value not replaced first: " + str(rec["data"])]
+	# A value containing JSON-escaped characters is caught in-structure and in
+	# the queued body text when redacted after queueing.
+	Facade.redact("raw\"queued\nsecret")
+	node.queue.push({
+		"record_id": "r_raw",
+		"type": "load_time",
+		"time": 1,
+		"game_id": "minimal-game",
+		"server_id": "client",
+		"context": {},
+		"data": {"stage": "raw\"queued\nsecret", "ms": 1},
+	}, "diagnostics")
+	Facade.flush()
+	for c in fake.calls:
+		var body := str(c["body"])
+		if body.contains("raw\"queued") or body.contains("raw\\\"queued"):
+			return [false, "escaped secret leaked in body: " + body]
+		if typeof(JSON.parse_string(body)) != TYPE_DICTIONARY:
+			return [false, "scrubbing escaped secret broke JSON: " + body]
+	return [true, "ok"]
+
 func test_feedback_rejected_response_count() -> Array:
 	var fake = FakeTransport.new()
 	_install({"analytics": "opt_out", "diagnostics": "opt_in"}, fake, null, _feedback_forms())

@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -43,14 +45,87 @@ func withNativeLock(a *Adapter, fn func() error) error {
 	return fn()
 }
 
-// HoldStatus reports whether the adapter supports holds and whether the hold
-// file currently exists. The bool is nil when unsupported.
-func HoldStatus(a *Adapter) (supported bool, held *bool) {
+// HoldState is the read-only hold state derived from the adapter and hold
+// file. Unknown is set when the hold folder or file cannot be inspected (for
+// example because the folder is not mounted in a container); callers must not
+// report that as "not held". Actor, Reason and At come from the hold file JSON
+// when readable.
+type HoldState struct {
+	Supported bool
+	Held      *bool
+	Unknown   bool
+	Error     string
+	Actor     string
+	Reason    string
+	At        int64
+}
+
+const maxHoldFileBytes = 64 * 1024
+
+// ReadHoldState inspects the adapter hold state without creating or changing
+// any file. When the hold file's parent directory is not visible, the state is
+// unknown rather than "not held".
+func ReadHoldState(a *Adapter) HoldState {
 	if a == nil || !a.HoldCapable() {
-		return false, nil
+		return HoldState{}
 	}
-	v := holdFileExists(a)
-	return true, &v
+	st := HoldState{Supported: true}
+	if _, err := os.Stat(filepath.Dir(a.HoldFile)); err != nil {
+		st.Unknown = true
+		st.Error = "hold folder is not visible"
+		return st
+	}
+	info, err := os.Lstat(a.HoldFile)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			v := false
+			st.Held = &v
+			return st
+		}
+		st.Unknown = true
+		st.Error = "hold file cannot be checked"
+		return st
+	}
+	v := true
+	st.Held = &v
+	if info.Mode().IsRegular() && info.Size() <= maxHoldFileBytes {
+		readHoldMetadata(a.HoldFile, &st)
+	}
+	return st
+}
+
+func readHoldMetadata(path string, st *HoldState) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxHoldFileBytes {
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxHoldFileBytes+1))
+	if err != nil || len(data) > maxHoldFileBytes {
+		return
+	}
+	var meta struct {
+		Actor  string `json:"actor"`
+		Reason string `json:"reason"`
+		At     int64  `json:"at"`
+	}
+	if json.Unmarshal(data, &meta) != nil {
+		return
+	}
+	st.Actor = meta.Actor
+	st.Reason = meta.Reason
+	st.At = meta.At
+}
+
+// HoldStatus reports whether the adapter supports holds and whether the hold
+// file currently exists. The bool is nil when unsupported or unknown.
+func HoldStatus(a *Adapter) (supported bool, held *bool) {
+	st := ReadHoldState(a)
+	return st.Supported, st.Held
 }
 
 func holdFileExists(a *Adapter) bool {

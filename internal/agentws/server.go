@@ -588,6 +588,10 @@ func (c *connection) handleHello(env *Envelope) error {
 		_ = c.sendErrorAndClose(CloseProtocolError, "invalid_hello", "instance.id is required", true, "")
 		return errors.New("missing instance id")
 	}
+	if !validAddonCommit(body.Addon.Commit) {
+		_ = c.sendErrorAndClose(CloseProtocolError, "invalid_hello", "addon.commit must be dev or up to 64 hex characters", true, "")
+		return errors.New("invalid addon commit")
+	}
 	neg := negotiate(body.Capabilities)
 	c.hello = &body
 	c.build = body.Build
@@ -599,7 +603,7 @@ func (c *connection) handleHello(env *Envelope) error {
 		AppVersion: body.Build.AppVersion,
 		BuildID:    body.Build.BuildID,
 		Engine:     body.Build.Engine,
-	}, body.Addon.Version)
+	}, body.Addon.Version, body.Addon.Commit)
 	c.srv.hub.SetInstance(c.gameID, c.serverID, body.Instance.ID, body.Instance.PID, body.Instance.StartedAtMS)
 	if c.srv.onHello != nil {
 		c.srv.onHello(c.gameID, c.serverID, body.Instance.ID)

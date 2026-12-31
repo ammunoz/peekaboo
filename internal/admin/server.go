@@ -66,6 +66,10 @@ type Config struct {
 	Logger            *slog.Logger
 	Commands          *commands.Manager
 	Ops               *ops.Manager
+	// UpdateStatusPath overrides the Docker image updater status file path.
+	UpdateStatusPath string
+	// BackupHookPath overrides the off-site backup hook status file path.
+	BackupHookPath string
 }
 
 type principal struct {
@@ -82,28 +86,30 @@ const (
 
 // Server is the admin HTTP handler.
 type Server struct {
-	st          *store.Store
-	hub         *hub.Hub
-	tailscale   string
-	scheme      string
-	dev         bool
-	devLogin    string
-	grants      config.Grants
-	ui          fs.FS
-	now         func() time.Time
-	heartbeat   time.Duration
-	sampleEvery time.Duration
-	logger      *slog.Logger
-	secret      []byte
-	history     *History
-	audit       *audit.Writer
-	mux         *http.ServeMux
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
-	subID       int
-	closeOnce   sync.Once
-	commands    *commands.Manager
-	ops         *ops.Manager
+	st               *store.Store
+	hub              *hub.Hub
+	tailscale        string
+	scheme           string
+	dev              bool
+	devLogin         string
+	grants           config.Grants
+	ui               fs.FS
+	now              func() time.Time
+	heartbeat        time.Duration
+	sampleEvery      time.Duration
+	logger           *slog.Logger
+	secret           []byte
+	history          *History
+	audit            *audit.Writer
+	mux              *http.ServeMux
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup
+	subID            int
+	closeOnce        sync.Once
+	commands         *commands.Manager
+	ops              *ops.Manager
+	updateStatusPath string
+	backupHookPath   string
 }
 
 // New creates an admin server and starts its history sampler.
@@ -130,29 +136,39 @@ func New(cfg Config) *Server {
 	if _, err := rand.Read(secret); err != nil {
 		panic("admin: crypto/rand failed: " + err.Error())
 	}
+	updateStatusPath := cfg.UpdateStatusPath
+	if updateStatusPath == "" {
+		updateStatusPath = DefaultUpdateStatusPath
+	}
+	backupHookPath := cfg.BackupHookPath
+	if backupHookPath == "" {
+		backupHookPath = DefaultBackupHookPath
+	}
 	scheme := strings.ToLower(strings.TrimSpace(cfg.TailscaleProtocol))
 	if scheme != config.TailscaleProtocolHTTP {
 		scheme = config.TailscaleProtocolHTTPS
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		st:          cfg.Store,
-		hub:         cfg.Hub,
-		tailscale:   strings.TrimSpace(cfg.TailscaleHost),
-		scheme:      scheme,
-		dev:         cfg.Dev,
-		devLogin:    strings.TrimSpace(cfg.DevLogin),
-		grants:      cfg.Grants,
-		ui:          cfg.UI,
-		now:         cfg.Now,
-		heartbeat:   cfg.Heartbeat,
-		sampleEvery: cfg.SampleEvery,
-		logger:      cfg.Logger,
-		secret:      secret,
-		history:     NewHistory(cfg.Now),
-		audit:       audit.New(cfg.Store).WithClock(cfg.Now),
-		mux:         http.NewServeMux(),
-		cancel:      cancel,
+		st:               cfg.Store,
+		hub:              cfg.Hub,
+		tailscale:        strings.TrimSpace(cfg.TailscaleHost),
+		scheme:           scheme,
+		dev:              cfg.Dev,
+		devLogin:         strings.TrimSpace(cfg.DevLogin),
+		grants:           cfg.Grants,
+		ui:               cfg.UI,
+		now:              cfg.Now,
+		heartbeat:        cfg.Heartbeat,
+		sampleEvery:      cfg.SampleEvery,
+		logger:           cfg.Logger,
+		secret:           secret,
+		updateStatusPath: updateStatusPath,
+		backupHookPath:   backupHookPath,
+		history:          NewHistory(cfg.Now),
+		audit:            audit.New(cfg.Store).WithClock(cfg.Now),
+		mux:              http.NewServeMux(),
+		cancel:           cancel,
 	}
 	if cfg.Commands == nil {
 		cfg.Commands = commands.New(commands.Config{Store: cfg.Store, Hub: cfg.Hub, Now: cfg.Now})
@@ -230,6 +246,7 @@ func (s *Server) onHubEvent(ev hub.Event) {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/v1/nav", s.handleNav)
+	s.mux.HandleFunc("GET /api/v1/update-status", s.handleUpdateStatus)
 	s.mux.HandleFunc("GET /api/v1/games/{g}/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /api/v1/games/{g}/timeseries", s.handleTimeseries)
 	s.mux.HandleFunc("GET /api/v1/games/{g}/servers", s.handleServers)

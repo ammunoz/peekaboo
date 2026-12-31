@@ -25,6 +25,7 @@ const (
 	ActionProbe          = "probe"
 	ActionHoldSet        = "hold_set"
 	ActionHoldClear      = "hold_clear"
+	ActionStatus         = "status"
 )
 
 // MaxRequestBytes is the helper request size cap.
@@ -47,6 +48,7 @@ type Probe struct {
 	Unit     string `json:"unit"`
 	Version  string `json:"version"`
 	Drained  bool   `json:"drained"`
+	Draining *bool  `json:"draining,omitempty"`
 	Pending  any    `json:"pending"`
 	Previous string `json:"previous"`
 	Detail   string `json:"detail"`
@@ -79,13 +81,19 @@ func PendingNonEmpty(p any) bool {
 
 // Result is the structured outcome of one helper action.
 type Result struct {
-	ExitCode   int    `json:"exit_code"`
-	Stdout     string `json:"stdout,omitempty"`
-	Stderr     string `json:"stderr,omitempty"`
-	Truncated  bool   `json:"truncated,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
-	Probe      *Probe `json:"probe,omitempty"`
-	Hold       *bool  `json:"hold,omitempty"`
+	ExitCode      int    `json:"exit_code"`
+	Stdout        string `json:"stdout,omitempty"`
+	Stderr        string `json:"stderr,omitempty"`
+	Truncated     bool   `json:"truncated,omitempty"`
+	DurationMS    int64  `json:"duration_ms"`
+	Probe         *Probe `json:"probe,omitempty"`
+	Hold          *bool  `json:"hold,omitempty"`
+	HoldSupported *bool  `json:"hold_supported,omitempty"`
+	HoldUnknown   bool   `json:"hold_unknown,omitempty"`
+	HoldError     string `json:"hold_error,omitempty"`
+	HoldActor     string `json:"hold_actor,omitempty"`
+	HoldReason    string `json:"hold_reason,omitempty"`
+	HoldAt        int64  `json:"hold_at,omitempty"`
 }
 
 // Response is the helper's reply on the socket.
@@ -114,7 +122,7 @@ type Capabilities struct {
 func ValidAction(a string) bool {
 	switch a {
 	case ActionRestart, ActionApplyPending, ActionRollback, ActionDiscardPending,
-		ActionLogs, ActionProbe, ActionHoldSet, ActionHoldClear:
+		ActionLogs, ActionProbe, ActionHoldSet, ActionHoldClear, ActionStatus:
 		return true
 	default:
 		return false
@@ -194,3 +202,6 @@ const DefaultTimeout = 30 * time.Second
 
 // ProbeTimeout bounds one probe execution.
 const ProbeTimeout = 5 * time.Second
+
+// StatusTimeout bounds the read-only hold status request.
+const StatusTimeout = 3 * time.Second

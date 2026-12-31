@@ -55,3 +55,16 @@ static func poll_errors(max_n: int = 128) -> Array:
 static func clear() -> void:
 	if is_active():
 		_impl.clear()
+
+static func set_muted_thread(thread_id: int) -> void:
+	if is_active():
+		_impl.set_muted_thread(thread_id)
+
+static func clear_muted_thread() -> void:
+	if is_active():
+		_impl.clear_muted_thread()
+
+static func muted_errors() -> int:
+	if not is_active():
+		return 0
+	return _impl.muted_errors()

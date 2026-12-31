@@ -28,6 +28,7 @@ import (
 	"github.com/ammunoz/peekaboo/internal/ingest"
 	"github.com/ammunoz/peekaboo/internal/ops"
 	"github.com/ammunoz/peekaboo/internal/project"
+	"github.com/ammunoz/peekaboo/internal/statussock"
 	"github.com/ammunoz/peekaboo/internal/store"
 	"github.com/ammunoz/peekaboo/web"
 )
@@ -150,6 +151,16 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 			return cfg.Games[gameID].Containerized
 		}),
 	)
+	var statusSrv *statussock.Server
+	if srv, err := statussock.Listen(cfg.DB.Path, h); err != nil {
+		logger.Warn("status socket unavailable", "err", err.Error())
+	} else if srv == nil {
+		logger.Warn("status socket disabled", "path", statussock.Path(cfg.DB.Path), "reason", "path exists and is not a socket")
+	} else {
+		statusSrv = srv
+		defer statusSrv.Close()
+		logger.Info("listening", "listener", "status", "path", statusSrv.Path())
+	}
 	var cmdMgr *commands.Manager
 	agentSrv := agentws.New(agentws.Config{
 		Store: st,
@@ -199,6 +210,21 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	go aggWorker.Run(aggCtx)
 	alertCtx, alertCancel := context.WithCancel(ctx)
+	defer alertCancel()
+	// Subscribe the webhook before the evaluator can publish its first tick.
+	if webhookURL, err := cfg.Alerts.ResolveWebhookURL(); err != nil {
+		fmt.Fprintf(stderr, "peekaboo serve: %v\n", err)
+		return 1
+	} else if webhookURL != "" {
+		wh, err := alerts.NewWebhook(alerts.WebhookConfig{URL: webhookURL, Hub: h, Logger: logger, AllowHTTP: cfg.Dev})
+		if err != nil {
+			fmt.Fprintf(stderr, "peekaboo serve: %v\n", err)
+			return 1
+		}
+		wh.Start(alertCtx)
+		defer wh.Close()
+		logger.Info("alert webhook enabled")
+	}
 	alertDone := make(chan struct{})
 	evaluator := alerts.New(alerts.Config{Store: st, Hub: h, Interval: 10 * time.Second, Logger: logger})
 	go func() {
@@ -311,6 +337,12 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	adminSrv.Close()
 	aggCancel()
+	if statusSrv != nil {
+		if err := statusSrv.Close(); err != nil {
+			logger.Error("close status socket", "err", err.Error())
+			exitCode = 1
+		}
+	}
 	if err := st.Close(); err != nil {
 		logger.Error("close store", "err", err.Error())
 		exitCode = 1

@@ -139,6 +139,7 @@ const BLOCKER_TEXT: Record<string, string> = {
   unsupported: "This action is not configured by the adapter.",
   hold_unsupported: "This adapter does not support maintenance holds.",
   hold_not_set: "Set a maintenance hold before running this action.",
+  hold_unknown: "The hold state is unknown because its folder is not visible.",
   probe_required: "The adapter has no probe configured, so preconditions cannot be checked.",
   pending: "A release is pending. Apply or discard it first.",
   not_drained: "The server is not drained — active sessions are still running.",
@@ -162,7 +163,7 @@ function pendingText(p: unknown): string {
   return String(p);
 }
 
-function holdNode(hold: boolean | null | undefined): ComponentChildren {
+function holdNode(hold: boolean | null | undefined, unknown = false, holdError = ""): ComponentChildren {
   if (hold === true) {
     return (
       <Pill tone="warn" tiny dot title="Automatic deploys are paused">
@@ -174,6 +175,13 @@ function holdNode(hold: boolean | null | undefined): ComponentChildren {
     return (
       <Pill tone="neutral" tiny dot title="Automatic deploys can run">
         Off
+      </Pill>
+    );
+  }
+  if (unknown) {
+    return (
+      <Pill tone="warn" tiny title={holdError || "The hold folder is not visible, so the hold state is unknown"}>
+        Unknown
       </Pill>
     );
   }
@@ -230,7 +238,197 @@ function jobErrorText(job: OpsJob | null): string {
   return "";
 }
 
-function jobSummary(job: OpsJob): string {
+interface ReleaseRefView {
+  id: string;
+  commit?: string;
+  metadata?: string;
+  staged_at?: string;
+}
+
+interface ReleaseResultView {
+  schema?: number;
+  result: string;
+  reason?: string;
+  message?: string;
+  current?: ReleaseRefView | null;
+  previous?: ReleaseRefView | null;
+  waiting?: ReleaseRefView | null;
+}
+
+const RELEASE_RESULT_NAMES = new Set([
+  "staged",
+  "applied",
+  "rolled_back",
+  "restarted",
+  "discarded",
+  "idle",
+  "status",
+  "started",
+  "error",
+  "refused",
+  "waiting",
+  "failed_rolled_back",
+  "rollback_failed",
+  "rejected",
+  "busy",
+]);
+
+// parseReleaseResult recognizes the one-line release result printed by the
+// release adapter's trigger command.
+function parseReleaseResult(job: OpsJob | null): ReleaseResultView | null {
+  const exec = jobExec(job);
+  const stdout = typeof exec?.stdout === "string" ? exec.stdout.trim() : "";
+  if (!stdout.startsWith("{")) return null;
+  try {
+    const raw = asRecord(JSON.parse(stdout));
+    if (raw.schema !== 1 || typeof raw.result !== "string" || !RELEASE_RESULT_NAMES.has(raw.result)) return null;
+    return raw as unknown as ReleaseResultView;
+  } catch {
+    return null;
+  }
+}
+
+function releaseReasonWait(reason: string | undefined): string {
+  switch (reason) {
+    case "game_running":
+      return "Waiting: a game is running";
+    case "unknown_state":
+      return "Waiting: the game state is unknown";
+    case "drain_unconfirmed":
+      return "Waiting: the game has not confirmed it is drained";
+    case "held":
+      return "Waiting: a maintenance hold is set";
+    case "release_waiting":
+      return "Waiting: a release is already pending";
+    default:
+      return "Waiting";
+  }
+}
+
+function releaseDetailFinished(detail: string, baseline: string, requestedAt: number): boolean {
+  if (!detail.includes("last result:")) return false;
+  const m = detail.match(/ at (\S+)/);
+  const at = m ? Date.parse(m[1]) : Number.NaN;
+  if (!Number.isNaN(at) && requestedAt > 0) return at >= requestedAt - 1000;
+  return detail !== baseline;
+}
+
+function releaseResultLabel(rr: ReleaseResultView): string {
+  switch (rr.result) {
+    case "waiting":
+      return releaseReasonWait(rr.reason);
+    case "started":
+      return "In progress";
+    case "staged":
+      return "Staged";
+    case "applied":
+      return "Applied";
+    case "rolled_back":
+      return "Rolled back";
+    case "restarted":
+      return "Restarted";
+    case "discarded":
+      return "Discarded";
+    case "idle":
+      return "Idle";
+    case "status":
+      return "Status";
+    case "error":
+      return "Error";
+    case "refused":
+      return rr.reason ? `Refused: ${humanizeId(rr.reason)}` : "Refused";
+    case "failed_rolled_back":
+      return "Failed and rolled back";
+    case "rollback_failed":
+      return "Rollback failed";
+    case "rejected":
+      return "Rejected";
+    case "busy":
+      return "Release lock busy";
+    default:
+      return humanizeId(rr.result);
+  }
+}
+
+function releaseResultTone(rr: ReleaseResultView): PillTone {
+  switch (rr.result) {
+    case "waiting":
+      return "warn";
+    case "started":
+      return "info";
+    case "error":
+    case "failed_rolled_back":
+    case "rollback_failed":
+    case "rejected":
+      return "crit";
+    case "refused":
+    case "busy":
+      return "warn";
+    case "rolled_back":
+      return "warn";
+    default:
+      return "ok";
+  }
+}
+
+function releaseResultIsFailure(rr: ReleaseResultView): boolean {
+  return ["error", "failed_rolled_back", "rollback_failed", "rejected"].includes(rr.result);
+}
+
+function releaseCommitText(ref: ReleaseRefView | null | undefined): string {
+  const commit = (ref?.commit || "").trim();
+  if (!commit || commit === "unknown") return "unknown commit";
+  return commit.slice(0, 7);
+}
+
+function releaseRefText(ref: ReleaseRefView | null | undefined, now: number): string {
+  if (!ref) return "None";
+  const parts = [releaseCommitText(ref)];
+  const at = Date.parse(ref.staged_at || "");
+  if (!Number.isNaN(at)) parts.push(fmtAgo(at, now));
+  return parts.join(" · ");
+}
+
+function ReleaseResultFacts({ rr, now }: { rr: ReleaseResultView; now: number }) {
+  return (
+    <div class="facts">
+      <div class="fact">
+        <span>Release result</span>
+        <b>
+          <Pill tone={releaseResultTone(rr)} tiny dot>
+            {releaseResultLabel(rr)}
+          </Pill>
+        </b>
+      </div>
+      {rr.waiting && (
+        <div class="fact">
+          <span>Waiting release</span>
+          <b title={rr.waiting.id}>{releaseRefText(rr.waiting, now)}</b>
+        </div>
+      )}
+      {rr.current && (
+        <div class="fact">
+          <span>Current release</span>
+          <b title={rr.current.id}>{releaseRefText(rr.current, now)}</b>
+        </div>
+      )}
+      {rr.previous && (
+        <div class="fact">
+          <span>Previous release</span>
+          <b title={rr.previous.id}>{releaseRefText(rr.previous, now)}</b>
+        </div>
+      )}
+      {rr.message && (
+        <div class="fact">
+          <span>Message</span>
+          <b>{rr.message}</b>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function jobSummary(job: OpsJob, now: number): string {
   const r = asRecord(job.result);
   if (r.ok === false) {
     const bits: string[] = [];
@@ -240,6 +438,13 @@ function jobSummary(job: OpsJob): string {
     return bits.length > 0 ? bits.join(" — ") : job.error || "Failed";
   }
   if (job.error) return job.error;
+  const rr = parseReleaseResult(job);
+  if (rr) {
+    const parts = [releaseResultLabel(rr)];
+    if (rr.waiting) parts.push(`waiting ${releaseRefText(rr.waiting, now)}`);
+    if (rr.previous) parts.push(`previous ${releaseRefText(rr.previous, now)}`);
+    return parts.join(" · ");
+  }
   const exec = jobExec(job);
   if (r.ok === true) {
     const parts: string[] = [];
@@ -286,6 +491,12 @@ function opsErrorText(err: unknown): string {
   }
   if (code === "adapter_not_registered") {
     return detail || "No adapter is registered for this server.";
+  }
+  if (code === "adapter_untrusted") {
+    return detail || "The adapter file is not trusted. Check its owner and permissions.";
+  }
+  if (code === "adapter_invalid") {
+    return detail || "The adapter file is invalid. Check its syntax and settings.";
   }
   if (code === "not_dedicated") {
     return detail || "Operations require a dedicated server.";
@@ -441,8 +652,10 @@ function tileState(action: string, data: OpsOverview): string {
     case "discard_pending":
       return `Pending release: ${pendingText(p?.pending)}`;
     case "hold_set":
+      if (data.hold_unknown) return "Hold state is unknown — the hold folder is not visible.";
       return data.hold === true ? "Hold is already set." : "Hold is off — automatic deploys can run.";
     case "hold_clear":
+      if (data.hold_unknown) return "Hold state is unknown — the hold folder is not visible.";
       return data.hold === true ? "Hold is on — automatic deploys are paused." : "Hold is off — nothing to clear.";
     case "probe":
       return "Read-only check of unit, version, drain and pending state.";
@@ -463,6 +676,8 @@ function OpsActionModal(props: {
   gameId: string;
   serverId: string;
   action: string;
+  now: number;
+  probeDetail: string;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -479,9 +694,11 @@ function OpsActionModal(props: {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
   const [key] = useState(() => newIdempotencyKey());
+  const [releaseFinishedDetail, setReleaseFinishedDetail] = useState("");
   const doneRef = useRef(props.onDone);
   doneRef.current = props.onDone;
   const seqRef = useRef(0);
+  const releaseModalBaseline = useRef<{ jobId: string; detail: string } | null>(null);
   const supportsForce = FORCE_ACTIONS.has(action);
 
   const loadPreview = useCallback(
@@ -548,6 +765,45 @@ function OpsActionModal(props: {
     };
   }, [gameId, outcome?.kind === "job" ? outcome.job.job_id : "", outcome?.kind === "job" ? outcome.job.state : ""]);
 
+  const releaseResult = outcome?.kind === "job" ? parseReleaseResult(outcome.job) : null;
+
+  // When release trigger reports "started", poll the Operations overview until
+  // the release probe's detail reports the final result. Stops on unmount.
+  useEffect(() => {
+    if (!releaseResult || releaseResult.result !== "started" || outcome?.kind !== "job" || releaseFinishedDetail) return;
+    const jobId = outcome.job.job_id;
+    if (!releaseModalBaseline.current || releaseModalBaseline.current.jobId !== jobId) {
+      releaseModalBaseline.current = { jobId, detail: props.probeDetail };
+    }
+    const baseline = releaseModalBaseline.current.detail;
+    const startedAt = outcome.job.requested_at;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (cancelled) return;
+      attempts += 1;
+      try {
+        const fresh = await api.getOps(gameId, serverId);
+        if (cancelled) return;
+        const detail = fresh.last_probe?.detail || "";
+        if (releaseDetailFinished(detail, baseline, startedAt)) {
+          setReleaseFinishedDetail(detail);
+          doneRef.current();
+          return;
+        }
+      } catch {
+        // keep polling within the attempt budget
+      }
+      if (!cancelled && attempts < 150) timer = setTimeout(poll, 2000);
+    };
+    timer = setTimeout(poll, 2000);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [gameId, serverId, releaseResult?.result, outcome?.kind === "job" ? outcome.job.job_id : "", releaseFinishedDetail]);
+
   const reasonTrim = reason.trim();
   const reasonLen = Array.from(reasonTrim).length;
   const reasonError = reasonTrim === "" ? "A reason is required for this action." : reasonLen > 200 ? "Reason must be at most 200 characters." : "";
@@ -574,6 +830,7 @@ function OpsActionModal(props: {
   const confirm = async () => {
     if (!canConfirm || !preview) return;
     setBusy(true);
+    setReleaseFinishedDetail("");
     try {
       const res: OpsRunResponse = await api.runOps(gameId, {
         server_id: serverId,
@@ -619,7 +876,10 @@ function OpsActionModal(props: {
       const job = outcome.job;
       const exec = jobExec(job);
       const r = asRecord(job.result);
-      const failed = job.state !== "succeeded";
+      const rr = parseReleaseResult(job);
+      const releaseWaiting = rr?.result === "waiting";
+      const releaseStarted = rr?.result === "started";
+      const failed = job.state !== "succeeded" && !releaseWaiting && !releaseStarted;
       const text = outputText(exec);
       const unconfirmed = job.state === "pending" || job.state === "running";
       const failMsg =
@@ -629,9 +889,18 @@ function OpsActionModal(props: {
       resultBody = (
         <div class="cmd-result-panel" role="status">
           <div class="row">
-            <JobStatePill state={job.state} />
+            {rr ? (
+              <Pill tone={releaseResultTone(rr)} tiny dot>
+                {releaseResultLabel(rr)}
+              </Pill>
+            ) : (
+              <JobStatePill state={job.state} />
+            )}
             <span class="mono dim small">{job.job_id}</span>
-            {outcome.ok && <span class="action-ok">The helper reported success.</span>}
+            {outcome.ok && !rr && <span class="action-ok">The helper reported success.</span>}
+            {rr && !releaseWaiting && !releaseStarted && !releaseResultIsFailure(rr) && (
+              <span class="action-ok">The release command finished.</span>
+            )}
           </div>
           {unconfirmed ? (
             <div class="notice info">
@@ -639,6 +908,43 @@ function OpsActionModal(props: {
               <div class="grow">
                 <div class="notice-title">The job is still running…</div>
                 <div class="notice-text">This panel updates automatically when the job finishes.</div>
+              </div>
+            </div>
+          ) : releaseWaiting && rr ? (
+            <div class="notice warn">
+              <Icon name="clock" />
+              <div class="grow">
+                <div class="notice-title">{releaseResultLabel(rr)}</div>
+                <div class="notice-text">
+                  {rr.message || "The release is staged and waits until the game drains or the hold is cleared."}
+                </div>
+              </div>
+            </div>
+          ) : releaseStarted && rr ? (
+            <div class="notice info">
+              <Icon name={releaseFinishedDetail ? "info" : "clock"} />
+              <div class="grow">
+                <div class="notice-title">{releaseFinishedDetail ? "Release finished" : "Release in progress"}</div>
+                <div class="notice-text">
+                  {releaseFinishedDetail ||
+                    "The release command is still running. Refreshing until the probe detail reports the result."}
+                </div>
+              </div>
+            </div>
+          ) : rr && releaseResultIsFailure(rr) ? (
+            <div class="notice crit" role="alert">
+              <Icon name="alert" />
+              <div class="grow">
+                <div class="notice-title">{releaseResultLabel(rr)}</div>
+                <div class="notice-text">{rr.message || failMsg || "The release command failed."}</div>
+              </div>
+            </div>
+          ) : rr?.result === "rolled_back" ? (
+            <div class="notice warn">
+              <Icon name="alert" />
+              <div class="grow">
+                <div class="notice-title">{releaseResultLabel(rr)}</div>
+                <div class="notice-text">{rr.message || "The previous release was restored."}</div>
               </div>
             </div>
           ) : failed ? (
@@ -710,10 +1016,16 @@ function OpsActionModal(props: {
               <ProbeFacts probe={exec.probe} />
             </div>
           )}
+          {rr && (
+            <div>
+              <div class="subh">Release result</div>
+              <ReleaseResultFacts rr={rr} now={props.now} />
+            </div>
+          )}
           {exec?.truncated === true && <Pill tone="warn" tiny>Output truncated</Pill>}
-          {text ? (
+          {!rr && text ? (
             <pre class="ops-output-pre">{text}</pre>
-          ) : !exec?.probe && !unconfirmed ? (
+          ) : !rr && !exec?.probe && !unconfirmed ? (
             <EmptyNote>No output was returned.</EmptyNote>
           ) : null}
           {refreshError && (
@@ -1092,6 +1404,9 @@ export function OperationsScreen({ game, server, tick, now }: OperationsScreenPr
   const audit = useLoad(() => api.getAudit(gameId, 100), [gameId, tick]);
 
   const [modalAction, setModalAction] = useState<string | null>(null);
+  const [releaseWatchDone, setReleaseWatchDone] = useState("");
+  const releaseWatchBaseline = useRef<string | null>(null);
+  const releaseWatchSeen = useRef("");
   const [output, setOutput] = useState<{ action: string; job: OpsJob | null; error: string } | null>(null);
   const [busyDirect, setBusyDirect] = useState<string | null>(null);
 
@@ -1157,6 +1472,39 @@ export function OperationsScreen({ game, server, tick, now }: OperationsScreenPr
   const auditEntries: AuditEntry[] = (audit.data?.entries || [])
     .filter((e) => e.action.startsWith("ops.") && (!eff || !e.server_id || e.server_id === eff))
     .slice(0, 30);
+
+  const startedReleaseJob = jobs.find((job) => parseReleaseResult(job)?.result === "started");
+  const startedReleaseKey = startedReleaseJob?.job_id || "";
+  const probeDetailNow = data?.last_probe?.detail || "";
+
+  // Refresh until the release probe detail reports the end of a "started"
+  // release command, unless the modal is already doing that polling.
+  useEffect(() => {
+    if (!startedReleaseKey || modalAction || releaseWatchDone === startedReleaseKey) {
+      if (!startedReleaseKey) {
+        releaseWatchSeen.current = "";
+        releaseWatchBaseline.current = null;
+      }
+      return;
+    }
+    if (releaseWatchSeen.current !== startedReleaseKey) {
+      releaseWatchSeen.current = startedReleaseKey;
+      releaseWatchBaseline.current = probeDetailNow;
+    }
+    const requested = startedReleaseJob?.requested_at || 0;
+    const ended = releaseDetailFinished(probeDetailNow, releaseWatchBaseline.current ?? "", requested);
+    if (ended) {
+      setReleaseWatchDone(startedReleaseKey);
+      audit.reload();
+      return;
+    }
+    const interval = setInterval(() => ops.reload(), 2000);
+    const timeout = setTimeout(() => setReleaseWatchDone(startedReleaseKey), 5 * 60 * 1000);
+    return () => {
+      clearInterval(interval);
+      clearTimeout(timeout);
+    };
+  }, [startedReleaseKey, modalAction, releaseWatchDone, probeDetailNow, startedReleaseJob?.requested_at]);
 
   return (
     <>
@@ -1234,7 +1582,7 @@ export function OperationsScreen({ game, server, tick, now }: OperationsScreenPr
                   </Pill>
                 </SummaryCell>
                 <SummaryCell label="Hold">
-                  {holdNode(data.hold)}
+                  {holdNode(data.hold, data.hold_unknown === true, data.hold_error || "")}
                 </SummaryCell>
                 <SummaryCell label="Unit">{probe?.unit || "—"}</SummaryCell>
                 <SummaryCell label="Release">{probe?.version || "—"}</SummaryCell>
@@ -1412,13 +1760,29 @@ export function OperationsScreen({ game, server, tick, now }: OperationsScreenPr
                       <small>{fmtDateTime(job.requested_at)}</small>
                     </td>
                     <td class="wrap">
-                      <span class={job.state === "failed" ? "crit-text" : ""}>{jobSummary(job)}</span>
-                      {job.result && (
-                        <details class="sample-details">
-                          <summary>Details</summary>
-                          <pre class="json">{JSON.stringify(job, null, 2)}</pre>
-                        </details>
-                      )}
+                      {(() => {
+                        const rr = parseReleaseResult(job);
+                        const failedJob = job.state === "failed" && rr?.result !== "waiting" && rr?.result !== "started";
+                        return (
+                          <>
+                            <span class={failedJob ? "crit-text" : rr?.result === "waiting" || rr?.result === "started" ? "warn-text" : ""}>
+                              {jobSummary(job, now)}
+                            </span>
+                            {job.result &&
+                              (rr ? (
+                                <details class="sample-details">
+                                  <summary>Release details</summary>
+                                  <ReleaseResultFacts rr={rr} now={now} />
+                                </details>
+                              ) : (
+                                <details class="sample-details">
+                                  <summary>Details</summary>
+                                  <pre class="json">{JSON.stringify(job, null, 2)}</pre>
+                                </details>
+                              ))}
+                          </>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}
@@ -1494,6 +1858,8 @@ export function OperationsScreen({ game, server, tick, now }: OperationsScreenPr
           gameId={gameId}
           serverId={data.server_id || sel}
           action={modalAction}
+          now={now}
+          probeDetail={data.last_probe?.detail || ""}
           onClose={() => setModalAction(null)}
           onDone={() => {
             ops.reload();

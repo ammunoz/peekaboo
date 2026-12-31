@@ -98,6 +98,21 @@ func (c *Client) SendRequest(ctx context.Context, req Request) (*Response, error
 	return &resp, nil
 }
 
+// Status requests the read-only helper status for one adapter. Older helpers
+// answer unknown_action; callers fall back to a local hold check then.
+func (c *Client) Status(ctx context.Context, gameID, serverID, actor string) (*Response, error) {
+	if actor == "" {
+		actor = "peekaboo"
+	}
+	return c.SendRequest(ctx, Request{
+		ID:       "status-" + randomHex(8),
+		GameID:   gameID,
+		ServerID: serverID,
+		Action:   ActionStatus,
+		Actor:    actor,
+	})
+}
+
 func isTimeoutErr(err error) bool {
 	if err == nil {
 		return false

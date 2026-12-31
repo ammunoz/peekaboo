@@ -2,6 +2,7 @@ package agentws_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,70 @@ func TestOldAddonWithoutHandlersOffersNone(t *testing.T) {
 	snap, ok := env.hub.Snapshot(testGame, "prod")
 	if !ok || len(snap.Handlers) != 0 {
 		t.Fatalf("old addon handlers = %v, want empty", snap.Handlers)
+	}
+}
+
+func TestHelloAddonCommitOldAndNew(t *testing.T) {
+	clockMS := int64(1766966400000)
+	env := newTestEnv(t, clockMS)
+	addServer(t, env.st, testGame, "prod", "k1", newSecret(), clockMS)
+	srv, _ := env.st.GetServer(t.Context(), testGame, "prod")
+
+	// Old addon omits commit: accepted, commit stays empty.
+	c := dial(t, env.ts, testGame, "prod", "k1", secretBytes(t, srv.KeySecret))
+	c.auth("")
+	c.helloAndDeclare(manifestMap(t, testGame, nil), fullCaps(), "i_old")
+	snap, ok := env.hub.Snapshot(testGame, "prod")
+	if !ok || snap.AddonVersion != "1.0.0" || snap.AddonCommit != "" {
+		t.Fatalf("old addon build = %q %q, want 1.0.0 empty", snap.AddonVersion, snap.AddonCommit)
+	}
+
+	// New addon sends a commit (or dev); it lands in the live snapshot.
+	for _, commit := range []string{"0123456789abcdef0123456789abcdef01234567", "dev"} {
+		c2 := dial(t, env.ts, testGame, "prod", "k1", secretBytes(t, srv.KeySecret))
+		c2.auth("")
+		if err := c2.send("hello", agentws.HelloBody{
+			Build:        agentws.BuildBody{AppVersion: "0.2.0", BuildID: "b1", Engine: "godot-4.5"},
+			Addon:        agentws.AddonBody{Version: "0.2.0", Commit: commit},
+			Instance:     agentws.InstanceBody{ID: "i_" + commit[:3], PID: 1234, StartedAtMS: clockMS},
+			Capabilities: fullCaps(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var hok agentws.HelloOKBody
+		c2.expectType("hello_ok", &hok)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			snap, _ = env.hub.Snapshot(testGame, "prod")
+			if snap.AddonVersion == "0.2.0" && snap.AddonCommit == commit {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("addon commit %q not applied: %q %q", commit, snap.AddonVersion, snap.AddonCommit)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Invalid commit is rejected as invalid_hello.
+	for _, commit := range []string{"not-hex!", strings.Repeat("a", 65)} {
+		c3 := dial(t, env.ts, testGame, "prod", "k1", secretBytes(t, srv.KeySecret))
+		c3.auth("")
+		if err := c3.send("hello", agentws.HelloBody{
+			Build:        agentws.BuildBody{AppVersion: "0.2.0", BuildID: "b1", Engine: "godot-4.5"},
+			Addon:        agentws.AddonBody{Version: "0.2.0", Commit: commit},
+			Instance:     agentws.InstanceBody{ID: "i_bad", PID: 1234, StartedAtMS: clockMS},
+			Capabilities: fullCaps(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		eb := c3.expectError()
+		if eb.Code != "invalid_hello" || !eb.Fatal {
+			t.Fatalf("invalid commit %q error = %+v", commit, eb)
+		}
+		if code := c3.readCloseCode(); code != agentws.CloseProtocolError {
+			t.Fatalf("invalid commit close code = %d, want %d", code, agentws.CloseProtocolError)
+		}
 	}
 }
 

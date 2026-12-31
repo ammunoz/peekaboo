@@ -4,7 +4,7 @@ extends RefCounted
 # Use via preload: const Wire = preload("res://addons/peekaboo/core/wire.gd")
 
 const PROTOCOL_VERSION := 1
-const ADDON_VERSION := "0.1.0"
+const ADDON_VERSION := "0.2.0"
 
 static var _crypto: Crypto = null
 

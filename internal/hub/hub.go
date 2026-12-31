@@ -70,6 +70,7 @@ type State struct {
 	HeartbeatSeq   int64                     `json:"heartbeat_seq"`
 	Build          BuildInfo                 `json:"build"`
 	AddonVersion   string                    `json:"addon_version"`
+	AddonCommit    string                    `json:"addon_commit"`
 	InstanceID     string                    `json:"instance_id"`
 	PID            int                       `json:"pid"`
 	PIDStart       int64                     `json:"pid_start"`
@@ -293,10 +294,11 @@ func (h *Hub) update(gameID, serverID string, fn func(*State, int64) bool) (Stat
 }
 
 // SetBuild records build/addon identity from hello.
-func (h *Hub) SetBuild(gameID, serverID string, build BuildInfo, addonVersion string) {
+func (h *Hub) SetBuild(gameID, serverID string, build BuildInfo, addonVersion, addonCommit string) {
 	snap, _, at := h.update(gameID, serverID, func(s *State, _ int64) bool {
 		s.Build = build
 		s.AddonVersion = addonVersion
+		s.AddonCommit = addonCommit
 		return true
 	})
 	h.emit(Event{Type: "hello", GameID: gameID, ServerID: serverID, At: at, Data: snap})

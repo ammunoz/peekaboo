@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -79,15 +81,24 @@ func (m *Manager) HelperAvailable(ctx context.Context) bool {
 	return m.client != nil && m.client.Available(ctx)
 }
 
-// Adapter loads the registered adapter for (game, server), or returns a
-// structured adapter_not_registered error.
+// Adapter loads the registered adapter for (game, server), mapping trust and
+// validation failures to structured errors.
 func (m *Manager) Adapter(gameID, serverID string) (*Adapter, *OpError) {
 	if m.adaptersDir == "" {
 		return nil, &OpError{Code: "adapter_not_registered", Message: "no adapters directory configured", Status: 409}
 	}
-	a, err := LoadAdapter(m.adaptersDir, gameID, serverID)
+	a, err := LoadAdapterSyntax(m.adaptersDir, gameID, serverID)
 	if err != nil {
-		return nil, &OpError{Code: "adapter_not_registered", Message: "adapter is not registered for this server", Status: 409}
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, &OpError{Code: "adapter_not_registered", Message: "adapter is not registered for this server", Status: 409}
+		case errors.Is(err, ErrAdapterUntrusted):
+			return nil, &OpError{Code: "adapter_untrusted", Message: err.Error(), Status: 409}
+		case errors.Is(err, ErrAdapterInvalid):
+			return nil, &OpError{Code: "adapter_invalid", Message: err.Error(), Status: 409}
+		default:
+			return nil, &OpError{Code: "adapter_invalid", Message: err.Error(), Status: 409}
+		}
 	}
 	return a, nil
 }
@@ -141,7 +152,8 @@ func (m *Manager) resolveServer(ctx context.Context, gameID, serverID string) (*
 	return srv, adapter, nil
 }
 
-// ChooseServer picks the first dedicated server with a registered adapter.
+// ChooseServer picks the first dedicated server with a working adapter,
+// otherwise returns the first broken adapter's error.
 func (m *Manager) ChooseServer(ctx context.Context, gameID string) (string, *OpError) {
 	if m.st == nil {
 		return "", &OpError{Code: "internal_error", Message: "store unavailable", Status: 500}
@@ -150,6 +162,7 @@ func (m *Manager) ChooseServer(ctx context.Context, gameID string) (string, *OpE
 	if err != nil {
 		return "", &OpError{Code: "internal_error", Message: "list servers", Status: 500}
 	}
+	var broken *OpError
 	for _, srv := range servers {
 		kind := srv.Kind
 		if kind == "" {
@@ -160,16 +173,88 @@ func (m *Manager) ChooseServer(ctx context.Context, gameID string) (string, *OpE
 		}
 		if _, oerr := m.Adapter(gameID, srv.ServerID); oerr == nil {
 			return srv.ServerID, nil
+		} else if broken == nil && oerr.Code != "adapter_not_registered" {
+			broken = oerr
 		}
+	}
+	if broken != nil {
+		return "", broken
 	}
 	return "", &OpError{Code: "adapter_not_registered", Message: "no dedicated server has a registered adapter", Status: 409}
 }
 
-// HasDedicatedAdapter reports whether a game has any dedicated server with a
-// registered adapter (used for /nav Operations screen visibility).
+func (m *Manager) adapterFileExists(gameID, serverID string) bool {
+	if m.adaptersDir == "" {
+		return false
+	}
+	_, err := os.Lstat(AdapterPath(m.adaptersDir, gameID, serverID))
+	return err == nil
+}
+
+// HasDedicatedAdapter reports whether a game has any dedicated server with an
+// adapter file, even if that file fails to load (used for /nav Operations
+// screen visibility).
 func (m *Manager) HasDedicatedAdapter(ctx context.Context, gameID string) bool {
-	_, oerr := m.ChooseServer(ctx, gameID)
-	return oerr == nil
+	if m.st == nil {
+		return false
+	}
+	servers, err := m.st.ListServers(ctx, gameID)
+	if err != nil {
+		return false
+	}
+	for _, srv := range servers {
+		kind := srv.Kind
+		if kind == "" {
+			kind = m.serverKind(ctx, gameID, srv.ServerID)
+		}
+		if kind != "dedicated" {
+			continue
+		}
+		if m.adapterFileExists(gameID, srv.ServerID) {
+			return true
+		}
+	}
+	return false
+}
+
+// holdState reads the hold state through the helper status action when the
+// helper is reachable, then falls back to a local read-only check. An older
+// helper answers unknown_action, which uses the same local fallback. A local
+// check whose folder is not visible reports Unknown rather than "not held".
+func (m *Manager) holdState(ctx context.Context, adapter *Adapter, gameID, serverID, actor string) HoldState {
+	if adapter == nil || !adapter.HoldCapable() {
+		return HoldState{}
+	}
+	if m.client != nil && m.client.Available(ctx) {
+		cctx, cancel := context.WithTimeout(ctx, StatusTimeout)
+		resp, err := m.client.Status(cctx, gameID, serverID, actor)
+		cancel()
+		if err == nil && resp != nil {
+			if resp.OK && resp.Result != nil && resp.Result.HoldSupported != nil {
+				st := HoldState{
+					Supported: *resp.Result.HoldSupported,
+					Held:      resp.Result.Hold,
+					Unknown:   resp.Result.HoldUnknown,
+					Error:     resp.Result.HoldError,
+					Actor:     resp.Result.HoldActor,
+					Reason:    resp.Result.HoldReason,
+					At:        resp.Result.HoldAt,
+				}
+				if !st.Supported {
+					st.Held = nil
+				}
+				return st
+			}
+			if !resp.OK && resp.Error != "unknown_action" {
+				msg := resp.Message
+				if msg == "" {
+					msg = resp.Error
+				}
+				return HoldState{Supported: true, Unknown: true, Error: msg}
+			}
+		}
+	}
+	return ReadHoldState(adapter)
 }
 
 func (m *Manager) probeViaHelper(ctx context.Context, adapter *Adapter, gameID, serverID, actor string) (*Probe, *OpError) {
@@ -248,6 +333,11 @@ type Overview struct {
 	HelperAvailable bool         `json:"helper_available"`
 	Capabilities    Capabilities `json:"capabilities"`
 	Hold            *bool        `json:"hold"`
+	HoldUnknown     bool         `json:"hold_unknown,omitempty"`
+	HoldError       string       `json:"hold_error,omitempty"`
+	HoldActor       string       `json:"hold_actor,omitempty"`
+	HoldReason      string       `json:"hold_reason,omitempty"`
+	HoldAt          int64        `json:"hold_at,omitempty"`
 	LastProbe       any          `json:"last_probe"`
 	RecentJobs      []JobView    `json:"recent_jobs"`
 }
@@ -266,7 +356,7 @@ func (m *Manager) GetOverview(ctx context.Context, gameID, serverID string) (*Ov
 		return nil, oerr
 	}
 	available := m.HelperAvailable(ctx)
-	_, held := HoldStatus(adapter)
+	hold := m.holdState(ctx, adapter, gameID, serverID, "peekaboo")
 	if available && len(adapter.Probe) > 0 {
 		_, _ = m.probeViaHelper(ctx, adapter, gameID, serverID, "peekaboo")
 	}
@@ -275,7 +365,12 @@ func (m *Manager) GetOverview(ctx context.Context, gameID, serverID string) (*Ov
 		ServerID:        serverID,
 		HelperAvailable: available,
 		Capabilities:    adapter.Capabilities(),
-		Hold:            held,
+		Hold:            hold.Held,
+		HoldUnknown:     hold.Unknown,
+		HoldError:       hold.Error,
+		HoldActor:       hold.Actor,
+		HoldReason:      hold.Reason,
+		HoldAt:          hold.At,
 		LastProbe:       probeSnapshotJSON(m.cachedProbe(gameID, serverID)),
 		RecentJobs:      []JobView{},
 	}
@@ -441,8 +536,13 @@ func (m *Manager) Preview(ctx context.Context, meta Meta, gameID, serverID, acti
 		if act.NeedsHold {
 			if !adapter.HoldCapable() {
 				blockers = append(blockers, "hold_unsupported")
-			} else if !holdFileExists(adapter) {
-				blockers = append(blockers, "hold_not_set")
+			} else {
+				st := m.holdState(ctx, adapter, gameID, serverID, firstNonEmpty(meta.Actor, "peekaboo"))
+				if st.Unknown {
+					blockers = append(blockers, "hold_unknown")
+				} else if st.Held == nil || !*st.Held {
+					blockers = append(blockers, "hold_not_set")
+				}
 			}
 		}
 	}
@@ -763,7 +863,7 @@ func (m *Manager) Execute(ctx context.Context, meta Meta, gameID string, req Exe
 	case "rate_limited":
 		oe.Status = 429
 		auditResult = "denied"
-	case "adapter_not_found", "adapter_invalid":
+	case "adapter_not_found", "adapter_invalid", "adapter_untrusted":
 		oe.Status = 409
 		auditResult = "denied"
 	case "audit_failed":
