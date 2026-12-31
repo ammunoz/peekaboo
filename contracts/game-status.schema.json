@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peekaboo.local/contracts/game-status.schema.json",
+  "title": "peekaboo game status file",
+  "description": "One JSON object written by a game server to game.status_file, at most 1 MiB, as a regular non-symlink file replaced by rename and no older than game.status_max_age. Unknown extra keys are allowed. version and build_id are at most 128 printable characters.",
+  "type": "object",
+  "required": ["schema", "active_matches"],
+  "properties": {
+    "schema": { "const": 1 },
+    "active_matches": { "type": "integer", "minimum": 0 },
+    "draining": { "type": "boolean", "default": false },
+    "version": { "type": "string", "maxLength": 128 },
+    "build_id": { "type": "string", "maxLength": 128 }
+  },
+  "additionalProperties": true
+}

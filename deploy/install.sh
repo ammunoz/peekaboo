@@ -8,6 +8,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly SCRIPT_DIR
+# shellcheck source=deploy/lib/common.sh
+. "${SCRIPT_DIR}/lib/common.sh"
 
 readonly PEEKABOO_USER="peekaboo"
 readonly PREFIX="/opt/peekaboo"
@@ -15,6 +17,8 @@ readonly ETC_DIR="/etc/peekaboo"
 readonly ADAPTERS_DIR="${ETC_DIR}/adapters.d"
 readonly DATA_DIR="/var/lib/peekaboo"
 readonly BACKUP_DIR="/var/backups/peekaboo"
+readonly BACKUP_HOOK_BIN="/usr/local/sbin/peekaboo-backup-hook"
+readonly BACKUP_HOOK_CONF="/etc/peekaboo-backup-hook.conf"
 readonly UNIT_DIR="/etc/systemd/system"
 readonly CADDYFILE="/etc/caddy/Caddyfile"
 readonly CADDY_FRAGMENT_DIR="/etc/caddy/conf.d"
@@ -91,22 +95,11 @@ run() {
 }
 
 write_text_file() {
-	local dest="$1" mode="$2" owner="$3" group="$4" content="$5"
-	if [ "$DRY_RUN" -eq 1 ]; then
-		printf '[dry-run] write %s (mode %s, %s:%s)\n' "$dest" "$mode" "$owner" "$group"
-		return 0
-	fi
-	local tmp
-	tmp="$(mktemp "${TMPDIR:-/tmp}/peekaboo-install.XXXXXX")"
-	printf '%s' "$content" >"$tmp"
-	chown "${owner}:${group}" "$tmp"
-	chmod "$mode" "$tmp"
-	mv -f "$tmp" "$dest"
+	peekaboo_write_text_file "$@"
 }
 
 install_file() {
-	local src="$1" dest="$2" mode="$3" owner="$4" group="$5"
-	run install -o "$owner" -g "$group" -m "$mode" "$src" "$dest"
+	peekaboo_install_file "$@"
 }
 
 valid_host() {
@@ -287,6 +280,9 @@ for f in \
 	"${SCRIPT_DIR}/systemd/peekaboo-ctl.socket" \
 	"${SCRIPT_DIR}/systemd/peekaboo-backup.service" \
 	"${SCRIPT_DIR}/systemd/peekaboo-backup.timer" \
+	"${SCRIPT_DIR}/systemd/peekaboo-backup-hook.service" \
+	"${SCRIPT_DIR}/systemd/peekaboo-backup-hook.timer" \
+	"${SCRIPT_DIR}/docker/peekaboo-backup-hook" \
 	"${SCRIPT_DIR}/tmpfiles/peekaboo.conf" \
 	"${SCRIPT_DIR}/nftables/peekaboo.nft" \
 	"${SCRIPT_DIR}/caddy/peekaboo.caddy" \
@@ -410,87 +406,26 @@ install_file "${SCRIPT_DIR}/systemd/peekaboo-firewall.service" "${UNIT_DIR}/peek
 install_file "${SCRIPT_DIR}/systemd/peekaboo-ctl.socket" "${UNIT_DIR}/peekaboo-ctl.socket" 0644 root root
 install_file "${SCRIPT_DIR}/systemd/peekaboo-backup.service" "${UNIT_DIR}/peekaboo-backup.service" 0644 root root
 install_file "${SCRIPT_DIR}/systemd/peekaboo-backup.timer" "${UNIT_DIR}/peekaboo-backup.timer" 0644 root root
+install_file "${SCRIPT_DIR}/docker/peekaboo-backup-hook" "$BACKUP_HOOK_BIN" 0755 root root
+install_file "${SCRIPT_DIR}/systemd/peekaboo-backup-hook.service" "${UNIT_DIR}/peekaboo-backup-hook.service" 0644 root root
+install_file "${SCRIPT_DIR}/systemd/peekaboo-backup-hook.timer" "${UNIT_DIR}/peekaboo-backup-hook.timer" 0644 root root
+
+# Off-site backup hook: installed disabled until HOOK is configured; never
+# overwrite an existing config.
+if [ ! -f "$BACKUP_HOOK_CONF" ]; then
+	hook_conf=$'# Off-site backup hook for /usr/local/sbin/peekaboo-backup-hook.\n# Set HOOK to an absolute path of an executable root-owned script that\n# receives each new backup archive path as its first argument (the .sha256\n# sidecar is beside it). The hook and its parent directory must not be group-\n# or world-writable.\n# HOOK=/usr/local/sbin/copy-backups-offsite\n#\n# Directory on the host where the native peekaboo service writes backups.\n# BACKUP_DIR=/var/backups/peekaboo\n# TIMEOUT=30m\n'
+	write_text_file "$BACKUP_HOOK_CONF" 0644 root root "$hook_conf"
+	info "created ${BACKUP_HOOK_CONF} (set HOOK to enable off-site backups)"
+else
+	info "keeping existing ${BACKUP_HOOK_CONF}"
+fi
 
 ctl_unit_content="$(sed "s/@PEEKABOO_UID@/${PEEKABOO_UID}/g" "${SCRIPT_DIR}/systemd/peekaboo-ctl@.service")"$'\n'
 write_text_file "${UNIT_DIR}/peekaboo-ctl@.service" 0644 root root "$ctl_unit_content"
 
 # Collect adapter paths: hold_file/native_lock directories (the helper creates
 # and removes the files there) and writable_paths entries.
-collect_adapter_paths() {
-	local f
-	[ -d "$ADAPTERS_DIR" ] || return 0
-	for f in "$ADAPTERS_DIR"/*.toml; do
-		[ -e "$f" ] || continue
-		awk '
-			function dirname(p,   n, a, i, d) {
-				n = split(p, a, "/")
-				if (n <= 1) return "/"
-				d = ""
-				for (i = 1; i < n; i++) d = d (i > 1 ? "/" : "") a[i]
-				if (d == "") d = "/"
-				return d
-			}
-			function quoted(s) {
-				while (match(s, /"[^"]+"/)) {
-					print substr(s, RSTART + 1, RLENGTH - 2)
-					s = substr(s, RSTART + RLENGTH)
-				}
-			}
-			BEGIN { in_w = 0 }
-			{
-				line = $0
-				sub(/\r$/, "", line)
-				if (line ~ /^[[:space:]]*#/) next
-				if (line ~ /^[[:space:]]*(hold_file|native_lock)[[:space:]]*=/) {
-					v = line
-					sub(/^[^=]*=[[:space:]]*"/, "", v)
-					sub(/".*$/, "", v)
-					if (v != "") print dirname(v)
-					next
-				}
-				if (line ~ /^[[:space:]]*writable_paths[[:space:]]*=/) {
-					rest = line
-					sub(/^[^=]*=/, "", rest)
-					quoted(rest)
-					if (rest !~ /\]/) in_w = 1
-					next
-				}
-				if (in_w) {
-					quoted(line)
-					if (line ~ /\]/) in_w = 0
-				}
-			}
-		' "$f"
-	done
-}
-
-ctl_readwrite="/run/peekaboo-ctl"
-if [ -d "$ADAPTERS_DIR" ]; then
-	while IFS= read -r p; do
-		[ -n "$p" ] || continue
-		case "$p" in
-			/*) ;;
-			*)
-				warn "ignoring non-absolute adapter path: $p"
-				continue
-				;;
-		esac
-		if [[ "$p" =~ [[:space:]] ]]; then
-			warn "ignoring adapter path containing whitespace: $p"
-			continue
-		fi
-		if [ -e "$p" ]; then
-			rp="$p"
-		else
-			# "-" keeps systemd happy if the path does not exist yet.
-			rp="-$p"
-		fi
-		case " ${ctl_readwrite} " in
-			*" ${rp} "*) ;;
-			*) ctl_readwrite="${ctl_readwrite} ${rp}" ;;
-		esac
-	done < <(collect_adapter_paths | sort -u)
-fi
+ctl_readwrite="$(peekaboo_readwrite_paths "$ADAPTERS_DIR" /run/peekaboo-ctl)"
 rw_content=$'# Generated by deploy/install.sh; rewritten from /etc/peekaboo/adapters.d/*.toml.\n[Service]\nReadWritePaths='"${ctl_readwrite}"$'\n'
 run install -d -o root -g root -m 0755 "$CTL_RW_DROPIN_DIR"
 write_text_file "$CTL_RW_DROPIN" 0644 root root "$rw_content"

@@ -1,0 +1,2 @@
+# Staging is off. This comment-only file is imported by default; see
+# staging.caddy and docker-compose.staging.yml to enable the staging site.

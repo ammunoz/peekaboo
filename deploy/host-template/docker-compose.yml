@@ -1,0 +1,159 @@
+# Game host template. Copy this directory to the host (for example /opt/game-host),
+# copy .env.example to .env and fill it in. Deploy game releases with
+# `peekaboo-ctl release`, not with a manual `docker compose up`: the release tool
+# supplies release.env (GAME_RELEASE_ID) and owns the release state and drain/stop
+# protocol. See docs/guides/host-a-game.md and staging.md in this directory.
+name: ${COMPOSE_PROJECT_NAME:-game-host}
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  # Optional public telemetry front end. Enable the "caddy" profile (see
+  # .env.example) unless the host already runs Caddy or another proxy.
+  caddy:
+    profiles: [caddy]
+    # Defaults let a project without Caddy (such as a staging game) parse the
+    # whole file; set CADDY_IMAGE in .env when the caddy profile is used.
+    image: ${CADDY_IMAGE:-caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7}
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${CADDY_MEMORY_LIMIT:-128m}
+    pids_limit: ${CADDY_PIDS_LIMIT:-64}
+    stop_grace_period: 10s
+    logging: *logging
+    environment:
+      # Caddy-only names default to empty so Compose interpolation succeeds
+      # when caddy is unused (staging project). Fill them in .env for Caddy.
+      PEEKABOO_TELEMETRY_HOST: ${PEEKABOO_TELEMETRY_HOST:-}
+      GAME_HOST: ${GAME_HOST:-}
+      GAME_RELEASES_ROOT: ${GAME_RELEASES_ROOT:-}
+      GAME_PUBLISH_PORT: ${GAME_PUBLISH_PORT:-9080}
+    volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      # Always mounted; comment-only unless docker-compose.staging.yml is used.
+      - type: bind
+        source: ./staging-disabled.caddy
+        target: /etc/caddy/staging-disabled.caddy
+        read_only: true
+        bind:
+          create_host_path: false
+      # The whole release root must be mounted so the live/web symlink resolves;
+      # file_server only serves live/web, never state.json or other folders.
+      - type: bind
+        source: ${GAME_RELEASES_ROOT:?set GAME_RELEASES_ROOT in .env}
+        target: ${GAME_RELEASES_ROOT:?set GAME_RELEASES_ROOT in .env}
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy_data:/data
+      - caddy_config:/config
+    tmpfs:
+      - /tmp
+
+  game:
+    image: ${GAME_RUNTIME_IMAGE:?set GAME_RUNTIME_IMAGE in .env}
+    restart: unless-stopped
+    user: "${GAME_UID:-10002}:${GAME_GID:-10002}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${GAME_PIDS_LIMIT:-128}
+    mem_limit: ${GAME_MEMORY_LIMIT:-512m}
+    cpus: ${GAME_CPUS:-1.0}
+    stop_signal: SIGTERM
+    # Must be at least GAME_STOP_TIMEOUT plus the entrypoint's post-SIGTERM wait.
+    stop_grace_period: ${GAME_STOP_GRACE_PERIOD:-15s}
+    logging: *logging
+    networks: [peekaboo]
+    ports:
+      - "127.0.0.1:${GAME_PUBLISH_PORT:-9080}:${GAME_PORT:-9080}"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    environment:
+      HOME: /tmp
+      XDG_DATA_HOME: /tmp/.local/share
+      XDG_CONFIG_HOME: /tmp/.config
+      XDG_CACHE_HOME: /tmp/.cache
+      PEEKABOO_URL: ${PEEKABOO_URL:-ws://peekaboo:18788/v1/server}
+      PEEKABOO_GAME_ID: ${GAME_ID:?set GAME_ID in .env}
+      PEEKABOO_SERVER_ID: ${SERVER_ID:?set SERVER_ID in .env}
+      PEEKABOO_AUTH_KEY_FILE: /run/secrets/peekaboo-key.json
+      GAME_PORT: ${GAME_PORT:-9080}
+      GAME_STATUS_FILE: ${GAME_STATUS_FILE:-/run/my-game/status.json}
+      GAME_DRAIN_FILE: ${GAME_DRAIN_FILE:-/run/my-game/drain}
+      GAME_STOP_FILE: ${GAME_STOP_FILE:-/run/my-game/stop}
+      GAME_STOP_TIMEOUT: ${GAME_STOP_TIMEOUT:-8}
+    volumes:
+      # release.env supplies GAME_RELEASE_ID. Stage through the release tool first.
+      - type: bind
+        source: ${GAME_RELEASES_ROOT:?set GAME_RELEASES_ROOT in .env}/releases/${GAME_RELEASE_ID:?release.env is written by peekaboo-ctl release; stage a release first}/server
+        target: /game
+        read_only: true
+        bind:
+          create_host_path: false
+      # Created at boot by tmpfiles.d and owned by GAME_UID:GAME_GID.
+      - type: bind
+        source: ${GAME_RUN_DIR:-/run/my-game}
+        target: ${GAME_RUN_DIR:-/run/my-game}
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GAME_KEY_FILE:?set GAME_KEY_FILE in .env}
+        target: /run/secrets/peekaboo-key.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./stop-entrypoint.sh
+        target: /usr/local/bin/stop-entrypoint.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint: ["/bin/bash", "/usr/local/bin/stop-entrypoint.sh"]
+    command:
+      # These are the example game's arguments; change them to suit your game.
+      # Godot only hands a game the arguments after "--". Other engines may not
+      # accept it: remove the line for them.
+      - /game/${GAME_BINARY:-minimal-game.x86_64}
+      - --
+      - --serve
+      - --port
+      - "${GAME_PORT:-9080}"
+      - --status-file
+      - "${GAME_STATUS_FILE:-/run/my-game/status.json}"
+      - --drain-file
+      - "${GAME_DRAIN_FILE:-/run/my-game/drain}"
+      - --stop-file
+      - "${GAME_STOP_FILE:-/run/my-game/stop}"
+      - --match-seconds
+      - "${GAME_MATCH_SECONDS:-60}"
+      - --build-id
+      - "${GAME_RELEASE_ID:-dev}"
+    healthcheck:
+      # Checks /proc/net for a listening socket on GAME_PORT (IPv4 or IPv6);
+      # no connection, curl or nc needed.
+      test: ["CMD-SHELL", "bash -c 'port=$$(printf %04X \"$${GAME_PORT:?}\"); for f in /proc/net/tcp /proc/net/tcp6; do [ -r \"$$f\" ] || continue; while read -r _ local _ state _; do [ \"$$state\" = 0A ] || continue; [ \"$${local##*:}\" = \"$$port\" ] && exit 0; done < \"$$f\"; done; exit 1'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+networks:
+  peekaboo:
+    external: true
+    name: ${PEEKABOO_NETWORK:-peekaboo}
+
+volumes:
+  caddy_data:
+  caddy_config:

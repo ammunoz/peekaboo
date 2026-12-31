@@ -6,10 +6,9 @@ x-logging: &logging
   options: {max-size: "10m", max-file: "3"}
 
 x-peekaboo: &peekaboo
-  # Published image by default; if it is not on this machine Compose pulls it,
-  # or builds from source when the registry does not have it. Set PEEKABOO_IMAGE to pin a version or use a local build.
+  # Published image by default; Compose pulls it if it is not on this machine.
+  # Set PEEKABOO_IMAGE to pin a version. For source builds use docker-compose.build.yml.
   image: ${PEEKABOO_IMAGE:-ghcr.io/ammunoz/peekaboo:latest}
-  build: .
   restart: unless-stopped
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
@@ -95,7 +94,7 @@ services:
       timeout: 5s
       start_period: 60s
 
-  # Checks hourly and backs up when the newest archive is over 23 hours old.
+  # Checks hourly and backs up when the newest daily archive is over 23 hours old.
   # Rotation is by count, so backing up on every start would evict history.
   backup:
     <<: *peekaboo
@@ -108,7 +107,7 @@ services:
       - -c
       - >-
         while :; do
-        find /var/backups/peekaboo -name 'peekaboo-*.db.zst' -mmin -1380 | grep -q .
+        find /var/backups/peekaboo -maxdepth 1 -name 'peekaboo-*.db.zst' -mmin -1380 | grep -q .
         || peekaboo backup --config /etc/peekaboo/peekaboo.toml;
         sleep 3600;
         done

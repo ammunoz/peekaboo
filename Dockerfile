@@ -9,6 +9,7 @@ RUN npm run typecheck && npm run build
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
+ARG REVISION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -17,7 +18,7 @@ COPY internal/ internal/
 COPY web/embed.go web/embed.go
 COPY --from=web /src/web/dist web/dist
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/peekaboo ./cmd/peekaboo
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION -X main.commit=$REVISION" -o /out/peekaboo ./cmd/peekaboo
 
 FROM alpine:3.25
 ARG VERSION=dev

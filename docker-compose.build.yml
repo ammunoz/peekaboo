@@ -1,0 +1,11 @@
+# Build Peekaboo from this checkout instead of pulling the published image:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+x-peekaboo-build: &peekaboo-build
+  image: peekaboo:local
+  build: .
+
+services:
+  peekaboo:
+    <<: *peekaboo-build
+  backup:
+    <<: *peekaboo-build

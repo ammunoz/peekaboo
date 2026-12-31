@@ -1,0 +1,11 @@
+[Unit]
+Description=Peekaboo release tick (%i)
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=peekaboo-release@%i.tick.service
+
+[Install]
+WantedBy=timers.target

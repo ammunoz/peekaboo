@@ -1,0 +1,972 @@
+#!/usr/bin/env bash
+# Update the Docker Compose stack to the image named by PEEKABOO_CHANNEL and
+# pin PEEKABOO_IMAGE in .env to the exact digest that was verified healthy.
+#
+# Configuration: /etc/peekaboo-update.conf (the Compose project directory).
+# State:         /var/lib/peekaboo-update/state and status.json.
+# Dependencies:  bash, docker, flock, coreutils, grep, sed, awk.
+set -euo pipefail
+
+CONF=${PEEKABOO_UPDATE_CONF:-/etc/peekaboo-update.conf}
+STATE_DIR=${PEEKABOO_UPDATE_STATE_DIR:-/var/lib/peekaboo-update}
+DOCKER=${PEEKABOO_UPDATE_DOCKER:-docker}
+SLEEP_SECONDS=${PEEKABOO_UPDATE_SLEEP:-15}
+WAIT_TIMEOUT=${PEEKABOO_UPDATE_WAIT_TIMEOUT:-180}
+PROJECT_DIR=${PEEKABOO_UPDATE_PROJECT_DIR:-}
+
+BACKUP_DIR=/var/backups/peekaboo/pre-update
+CONFIG_PATH=/etc/peekaboo/peekaboo.toml
+
+STATE_FILE="$STATE_DIR/state"
+STATUS_FILE="$STATE_DIR/status.json"
+ENV_FILE=""
+CHANNEL=""
+REPO=""
+
+# Persistent state.
+LAST_WRITTEN=""
+FAILED_DIGEST=""
+
+# Transaction state.
+STEP=""
+OLD_PIN=""
+OLD_PIN_PRESENT=""
+OLD_IMAGE_ID=""
+OLD_DIGEST=""
+NEW_DIGEST=""
+NEW_IMAGE_ID=""
+BACKUP_FILE=""
+DB_DIFFERS=""
+RESTORE_DONE=""
+
+TAILSCALE_RESULT="skipped"
+STATUS_IMAGE=""
+
+log() {
+  printf 'peekaboo-update: %s\n' "$*" >&2
+}
+
+die() {
+  log "$*"
+  exit 1
+}
+
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\t\r\n' '   '
+}
+
+load_state() {
+  local line key val
+  [ -f "$STATE_FILE" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    key=${line%%=*}
+    val=${line#*=}
+    case "$key" in
+      LAST_WRITTEN) LAST_WRITTEN=$val ;;
+      FAILED_DIGEST) FAILED_DIGEST=$val ;;
+      STEP) STEP=$val ;;
+      OLD_PIN) OLD_PIN=$val ;;
+      OLD_PIN_PRESENT) OLD_PIN_PRESENT=$val ;;
+      OLD_IMAGE_ID) OLD_IMAGE_ID=$val ;;
+      OLD_DIGEST) OLD_DIGEST=$val ;;
+      NEW_DIGEST) NEW_DIGEST=$val ;;
+      NEW_IMAGE_ID) NEW_IMAGE_ID=$val ;;
+      BACKUP_FILE) BACKUP_FILE=$val ;;
+      DB_DIFFERS) DB_DIFFERS=$val ;;
+      RESTORE_DONE) RESTORE_DONE=$val ;;
+    esac
+  done < "$STATE_FILE"
+}
+
+save_state() {
+  local tmp
+  tmp=$(mktemp "$STATE_DIR/.state.XXXXXX")
+  {
+    printf 'LAST_WRITTEN=%s\n' "$LAST_WRITTEN"
+    printf 'FAILED_DIGEST=%s\n' "$FAILED_DIGEST"
+    printf 'STEP=%s\n' "$STEP"
+    printf 'OLD_PIN=%s\n' "$OLD_PIN"
+    printf 'OLD_PIN_PRESENT=%s\n' "$OLD_PIN_PRESENT"
+    printf 'OLD_IMAGE_ID=%s\n' "$OLD_IMAGE_ID"
+    printf 'OLD_DIGEST=%s\n' "$OLD_DIGEST"
+    printf 'NEW_DIGEST=%s\n' "$NEW_DIGEST"
+    printf 'NEW_IMAGE_ID=%s\n' "$NEW_IMAGE_ID"
+    printf 'BACKUP_FILE=%s\n' "$BACKUP_FILE"
+    printf 'DB_DIFFERS=%s\n' "$DB_DIFFERS"
+    printf 'RESTORE_DONE=%s\n' "$RESTORE_DONE"
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! chmod 0644 "$tmp"; then rm -f "$tmp"; return 1; fi
+  if ! sync "$tmp"; then rm -f "$tmp"; return 1; fi
+  if ! mv -f "$tmp" "$STATE_FILE"; then rm -f "$tmp"; return 1; fi
+  sync "$STATE_DIR" 2>/dev/null || true
+}
+
+clear_txn() {
+  STEP=""
+  OLD_PIN=""
+  OLD_PIN_PRESENT=""
+  OLD_IMAGE_ID=""
+  OLD_DIGEST=""
+  NEW_DIGEST=""
+  NEW_IMAGE_ID=""
+  BACKUP_FILE=""
+  DB_DIFFERS=""
+  RESTORE_DONE=""
+    save_state
+}
+
+write_status() {
+  local result="$1" digest="$2" previous="$3" failed="$4" tailscale="$5"
+  local tools_image="${6:-${STATUS_IMAGE:-}}" now tmp host_tools
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  host_tools=$(host_tools_json "$tools_image")
+  tmp=$(mktemp "$STATE_DIR/.status.XXXXXX")
+  {
+    printf '{"schema":1,"channel":"%s","digest":"%s","previous_digest":"%s","failed_digest":"%s","result":"%s","tailscale":"%s","host_tools":%s,"finished_at":"%s"}\n' \
+      "$(json_escape "$CHANNEL")" \
+      "$(json_escape "$digest")" \
+      "$(json_escape "$previous")" \
+      "$(json_escape "$failed")" \
+      "$(json_escape "$result")" \
+      "$(json_escape "$tailscale")" \
+      "$host_tools" \
+      "$now"
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! chmod 0644 "$tmp"; then rm -f "$tmp"; return 1; fi
+  if ! sync "$tmp"; then rm -f "$tmp"; return 1; fi
+  if ! mv -f "$tmp" "$STATUS_FILE"; then rm -f "$tmp"; return 1; fi
+  sync "$STATE_DIR" 2>/dev/null || true
+}
+
+read_project_dir() {
+  if [ -n "$PROJECT_DIR" ]; then
+    return 0
+  fi
+  [ -r "$CONF" ] || die "cannot read $CONF"
+  PROJECT_DIR=$(awk '
+    {
+      line=$0
+      sub(/\r$/, "", line)
+      sub(/^[[:blank:]]+/, "", line)
+      sub(/[[:blank:]]+$/, "", line)
+      if (line == "" || substr(line, 1, 1) == "#") next
+      sub(/^(project_dir|PROJECT_DIR)=/, "", line)
+      print line
+      exit
+    }
+  ' "$CONF")
+  [ -n "$PROJECT_DIR" ] || die "project directory not set in $CONF"
+}
+
+# Read a top-level KEY=value from a Compose .env file without sourcing it.
+# Lines inside multi-line single- or double-quoted values are ignored.
+env_get() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || return 0
+  awk -v key="$key" '
+    BEGIN { in_s = 0; in_d = 0; found = 0; val = ""; sq = sprintf("%c", 39) }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (!in_s && !in_d && index(line, key "=") == 1) {
+        rest = substr(line, length(key) + 2)
+        first = substr(rest, 1, 1)
+        if (first == "\"" || first == sq) {
+          q = first
+          out = ""
+          i = 2
+          n = length(rest)
+          while (i <= n) {
+            c = substr(rest, i, 1)
+            if (q == "\"" && c == "\\" && i < n) {
+              out = out substr(rest, i + 1, 1)
+              i += 2
+              continue
+            }
+            if (c == q) break
+            out = out c
+            i++
+          }
+          val = out
+        } else {
+          v = rest
+          sub(/(^|[[:blank:]])#.*$/, "", v)
+          sub(/[[:blank:]]+$/, "", v)
+          sub(/^[[:blank:]]+/, "", v)
+          val = v
+        }
+        found = 1
+      }
+      n = length(line)
+      i = 1
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (in_s) {
+          if (c == sq) in_s = 0
+        } else if (in_d) {
+          if (c == "\\") i++
+          else if (c == "\"") in_d = 0
+        } else {
+          if (c == sq) in_s = 1
+          else if (c == "\"") in_d = 1
+          else if (c == "#") break
+        }
+        i++
+      }
+    }
+    END { if (found) printf "%s", val }
+  ' "$file"
+}
+
+env_has() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || { printf '0'; return 0; }
+  awk -v key="$key" '
+    BEGIN { in_s = 0; in_d = 0; found = 0; sq = sprintf("%c", 39) }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (!in_s && !in_d && index(line, key "=") == 1) found = 1
+      n = length(line)
+      i = 1
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (in_s) {
+          if (c == sq) in_s = 0
+        } else if (in_d) {
+          if (c == "\\") i++
+          else if (c == "\"") in_d = 0
+        } else {
+          if (c == sq) in_s = 1
+          else if (c == "\"") in_d = 1
+          else if (c == "#") break
+        }
+        i++
+      }
+    }
+    END { printf "%d", found }
+  ' "$file"
+}
+
+# Rewrite only the top-level PEEKABOO_IMAGE line, preserving every other byte,
+# the owner and the mode. action is "set" or "unset".
+rewrite_env() {
+  local action="$1" value="${2:-}"
+  local dir tmp had_nl=1
+  if [ "$action" = "unset" ]; then
+    if [ "$(env_has "$ENV_FILE" PEEKABOO_IMAGE)" = "0" ]; then
+      return 0
+    fi
+  else
+    if [ "$(env_has "$ENV_FILE" PEEKABOO_IMAGE)" = "1" ] &&
+       [ "$(env_get "$ENV_FILE" PEEKABOO_IMAGE)" = "$value" ]; then
+      return 0
+    fi
+  fi
+  [ -f "$ENV_FILE" ] || return 1
+  dir=$(dirname -- "$ENV_FILE")
+  if [ -s "$ENV_FILE" ] && [ "$(tail -c 1 -- "$ENV_FILE" | wc -l)" -eq 0 ]; then
+    had_nl=0
+  fi
+  tmp=$(mktemp "$dir/.env.peekaboo-update.XXXXXX")
+  if ! awk -v action="$action" -v newval="$value" -v had_nl="$had_nl" '
+    BEGIN {
+      in_s = 0; in_d = 0; first = 1; found = 0; sq = sprintf("%c", 39)
+    }
+    function emit(s) {
+      if (first) {
+        printf "%s", s
+        first = 0
+      } else {
+        printf "\n%s", s
+      }
+    }
+    {
+      line = $0
+      if (!in_s && !in_d && index(line, "PEEKABOO_IMAGE=") == 1) {
+        found = 1
+        if (action == "set") emit("PEEKABOO_IMAGE=" newval)
+      } else {
+        emit(line)
+      }
+      n = length(line)
+      i = 1
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (in_s) {
+          if (c == sq) in_s = 0
+        } else if (in_d) {
+          if (c == "\\") i++
+          else if (c == "\"") in_d = 0
+        } else {
+          if (c == sq) in_s = 1
+          else if (c == "\"") in_d = 1
+          else if (c == "#") break
+        }
+        i++
+      }
+    }
+    END {
+      if (!first && had_nl == 1) printf "\n"
+      if (action == "set" && !found) {
+        if (!first && had_nl == 0) printf "\n"
+        printf "PEEKABOO_IMAGE=%s\n", newval
+      }
+    }
+  ' "$ENV_FILE" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! chmod --reference="$ENV_FILE" "$tmp"; then rm -f "$tmp"; return 1; fi
+  if [ "$(stat -c '%u:%g' "$ENV_FILE")" != "$(stat -c '%u:%g' "$tmp")" ]; then
+    if ! chown --reference="$ENV_FILE" "$tmp"; then rm -f "$tmp"; return 1; fi
+  fi
+  if ! sync "$tmp"; then rm -f "$tmp"; return 1; fi
+  if ! mv -f -- "$tmp" "$ENV_FILE"; then rm -f "$tmp"; return 1; fi
+  sync "$(dirname "$ENV_FILE")" 2>/dev/null || true
+}
+
+compose() {
+  (
+    unset PEEKABOO_IMAGE PEEKABOO_CHANNEL COMPOSE_PROJECT_NAME
+    cd "$PROJECT_DIR" || exit 1
+    "$DOCKER" compose "$@"
+  )
+}
+
+container_field() {
+  local cid="$1" format="$2"
+  "$DOCKER" inspect --format "$format" "$cid"
+}
+
+image_field() {
+  local ref="$1" format="$2"
+  "$DOCKER" image inspect --format "$format" "$ref"
+}
+
+repo_digest_of() {
+  local ref="$1" repo="$2" out line trimmed
+  if ! out=$(image_field "$ref" '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null); then
+    return 0
+  fi
+  while IFS= read -r line; do
+    trimmed=${line%$'\r'}
+    trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    case "$trimmed" in
+      "$repo"@sha256:*)
+        printf '%s' "$trimmed"
+        return 0
+        ;;
+    esac
+  done <<< "$out"
+  return 0
+}
+
+# Print a string field from one-line JSON on stdin.
+json_string_field() {
+  awk -v key="$1" '{
+    if (match($0, "\"" key "\"[[:space:]]*:[[:space:]]*\"")) {
+      s = substr($0, RSTART + RLENGTH)
+      if (match(s, /^[^"]*/)) print substr(s, RSTART, RLENGTH)
+    }
+  }'
+}
+
+# Compare the installed host tools with the service image and return the JSON
+# value for status.json's host_tools field. matches is null when either side
+# is unavailable.
+host_tools_json() {
+  local img="$1" host_json image_json host_version="" host_commit="" image_version="" image_commit="" matches="null"
+  if host_json=$(peekaboo-ctl version --json 2>/dev/null); then
+    host_json=$(printf '%s' "$host_json" | tr -d '\r' | tr '\n' ' ')
+    host_version=$(printf '%s' "$host_json" | json_string_field version)
+    host_commit=$(printf '%s' "$host_json" | json_string_field commit)
+  fi
+  if [ -n "$host_version" ] && [ -n "$img" ]; then
+    if image_json=$("$DOCKER" run --rm --network none --entrypoint peekaboo "$img" version --json 2>/dev/null); then
+      image_json=$(printf '%s' "$image_json" | tr -d '\r' | tr '\n' ' ')
+      image_version=$(printf '%s' "$image_json" | json_string_field version)
+      image_commit=$(printf '%s' "$image_json" | json_string_field commit)
+    fi
+  fi
+  if [ -n "$host_version" ] && [ -n "$image_version" ]; then
+    if [ "$host_version" = "$image_version" ] && [ "$host_commit" = "$image_commit" ]; then
+      matches=true
+    else
+      matches=false
+      log "host tools ${host_version} (${host_commit:-unknown}) do not match peekaboo ${image_version} (${image_commit:-unknown}) in the image; update the host tools with deploy/update-host-tools.sh"
+    fi
+  fi
+  printf '{"version":"%s","commit":"%s","matches":%s}' \
+    "$(json_escape "$host_version")" "$(json_escape "$host_commit")" "$matches"
+}
+
+db_version_of() {
+  local img="$1" out
+  if ! out=$("$DOCKER" run --rm --network none --entrypoint peekaboo "$img" version --json 2>/dev/null); then
+    return 0
+  fi
+  printf '%s' "$out" | tr -d '\r' | tr '\n' ' ' | awk '{
+    if (match($0, /"database_version"[[:space:]]*:[[:space:]]*[0-9]+/)) {
+      s = substr($0, RSTART, RLENGTH)
+      sub(/^.*:[[:space:]]*/, "", s)
+      print s
+    }
+  }'
+}
+
+is_healthy_cid() {
+  local cid="$1" expected="$2" running img health restarts
+  [ -n "$cid" ] || return 1
+  running=$(container_field "$cid" '{{.State.Running}}' 2>/dev/null) || return 1
+  [ "$running" = "true" ] || return 1
+  img=$(container_field "$cid" '{{.Image}}' 2>/dev/null) || return 1
+  if [ -n "$expected" ] && [ "$img" != "$expected" ]; then
+    return 1
+  fi
+  health=$(container_field "$cid" '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' 2>/dev/null) || return 1
+  case "$health" in
+    healthy|none|"") ;;
+    *) return 1 ;;
+  esac
+  restarts=$(container_field "$cid" '{{.RestartCount}}' 2>/dev/null) || return 1
+  [ "${restarts:-0}" = "0" ] || return 1
+  return 0
+}
+
+restore_old_pin() {
+  if [ "$OLD_PIN_PRESENT" = "1" ]; then
+    rewrite_env set "$OLD_PIN" || return 1
+  else
+    rewrite_env unset || return 1
+  fi
+}
+
+backup_with_old_image() {
+  local cid running
+  cid=$(compose ps -aq peekaboo 2>/dev/null | head -n 1 || true)
+  running="false"
+  if [ -n "$cid" ]; then
+    running=$(container_field "$cid" '{{.State.Running}}' 2>/dev/null || printf 'false')
+  fi
+  if [ "$running" = "true" ]; then
+    compose exec -T peekaboo peekaboo backup --config "$CONFIG_PATH" --out "$BACKUP_DIR"
+  else
+    compose run --rm --no-deps --entrypoint peekaboo backup backup --config "$CONFIG_PATH" --out "$BACKUP_DIR"
+  fi
+}
+
+verify_backup_with_old_image() {
+  local file="$1" cid running
+  cid=$(compose ps -aq peekaboo 2>/dev/null | head -n 1 || true)
+  running="false"
+  if [ -n "$cid" ]; then
+    running=$(container_field "$cid" '{{.State.Running}}' 2>/dev/null || printf 'false')
+  fi
+  if [ "$running" = "true" ]; then
+    compose exec -T peekaboo peekaboo backup verify --file "$file"
+  else
+    compose run --rm --no-deps --entrypoint peekaboo backup backup verify --file "$file"
+  fi
+}
+
+stop_both() {
+  local svc cid running
+  if ! compose stop peekaboo backup; then
+    return 1
+  fi
+  for svc in peekaboo backup; do
+    cid=$(compose ps -aq "$svc" 2>/dev/null | head -n 1 || true)
+    if [ -n "$cid" ]; then
+      running=$(container_field "$cid" '{{.State.Running}}' 2>/dev/null) || return 1
+      if [ "$running" != "false" ]; then
+        return 1
+      fi
+    fi
+  done
+  return 0
+}
+
+start_old() {
+  local cid
+  if ! compose up -d --no-deps --no-build --pull never --wait --wait-timeout "$WAIT_TIMEOUT" peekaboo backup; then
+    return 1
+  fi
+  cid=$(compose ps -q peekaboo 2>/dev/null | head -n 1 || true)
+  is_healthy_cid "$cid" "$OLD_IMAGE_ID" || return 1
+  cid=$(compose ps -q backup 2>/dev/null | head -n 1 || true)
+  is_healthy_cid "$cid" "$OLD_IMAGE_ID" || return 1
+  return 0
+}
+
+rollback_failed_exit() {
+  local reason="$1"
+  FAILED_DIGEST="$NEW_DIGEST"
+  save_state
+  printf 'peekaboo-update: ROLLBACK FAILED (%s): the previous Peekaboo version did not come back healthy. Backup file: %s. Inspect the stack before the next run.\n' \
+    "$reason" "${BACKUP_FILE:-none}" >&2
+  write_status rollback_failed "$NEW_DIGEST" "$OLD_DIGEST" "$FAILED_DIGEST" "$TAILSCALE_RESULT" "${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  exit 1
+}
+
+# Run step 8. On failure this exits with rollback_failed.
+do_rollback() {
+  local mark_failed="$1"
+  STEP="rollback"
+  save_state
+  if ! stop_both; then
+    rollback_failed_exit stop
+  fi
+  if ! restore_old_pin; then
+    rollback_failed_exit env
+  fi
+  kill_hook after_rollback_stop
+  if [ "$DB_DIFFERS" = "1" ] && [ "${RESTORE_DONE:-0}" != "1" ]; then
+    if ! compose run --rm --no-deps --entrypoint peekaboo backup restore \
+        --config "$CONFIG_PATH" --file "$BACKUP_FILE" --yes; then
+      rollback_failed_exit restore
+    fi
+    RESTORE_DONE=1
+    save_state
+    kill_hook after_rollback_restore
+  fi
+  if ! start_old; then
+    rollback_failed_exit start
+  fi
+  if [ "$OLD_PIN_PRESENT" = "1" ]; then
+    LAST_WRITTEN="$OLD_PIN"
+  else
+    LAST_WRITTEN=""
+  fi
+  if [ "$mark_failed" = "1" ]; then
+    FAILED_DIGEST="$NEW_DIGEST"
+  fi
+  save_state
+}
+
+image_belongs_to_repo() {
+  local id="$1" repo="$2" out line trimmed
+  if ! out=$(image_field "$id" '{{range .RepoDigests}}{{println .}}{{end}}{{range .RepoTags}}{{println .}}{{end}}' 2>/dev/null); then
+    return 1
+  fi
+  while IFS= read -r line; do
+    trimmed=${line%$'\r'}
+    trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    case "$trimmed" in
+      "$repo"@*|"$repo":*) return 0 ;;
+    esac
+  done <<< "$out"
+  return 1
+}
+
+cleanup_old_images() {
+  local keep1="$1" keep2="${2:-}" ids id
+  if ! ids=$("$DOCKER" image ls --no-trunc --format '{{.ID}}' 2>/dev/null); then
+    return 0
+  fi
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    if [ "$id" = "$keep1" ]; then
+      continue
+    fi
+    if [ -n "$keep2" ] && [ "$id" = "$keep2" ]; then
+      continue
+    fi
+    if image_belongs_to_repo "$id" "$REPO"; then
+      "$DOCKER" rmi "$id" >/dev/null 2>&1 || true
+    fi
+  done <<< "$ids"
+}
+
+update_tailscale() {
+  local cid running old_id ref new_id
+  TAILSCALE_RESULT="skipped"
+    cid=$(compose ps -q tailscale 2>/dev/null | head -n 1 || true)
+  if [ -z "$cid" ]; then
+    return 0
+  fi
+  running=$(container_field "$cid" '{{.State.Running}}' 2>/dev/null || printf 'false')
+  if [ "$running" != "true" ]; then
+    return 0
+  fi
+  old_id=$(container_field "$cid" '{{.Image}}' 2>/dev/null || true)
+  ref=$(container_field "$cid" '{{.Config.Image}}' 2>/dev/null || true)
+  if [ -z "$old_id" ] || [ -z "$ref" ]; then
+    return 0
+  fi
+  STEP="tailscale"
+  save_state
+  if ! "$DOCKER" pull "$ref" >/dev/null 2>&1; then
+    save_state
+    TAILSCALE_RESULT="failed"
+    return 1
+  fi
+  new_id=$(image_field "$ref" '{{.Id}}' 2>/dev/null || true)
+  if [ -z "$new_id" ] || [ "$new_id" = "$old_id" ]; then
+    TAILSCALE_RESULT="unchanged"
+    return 0
+  fi
+  if compose up -d --no-deps --no-build --pull never --wait --wait-timeout "$WAIT_TIMEOUT" tailscale; then
+    TAILSCALE_RESULT="updated"
+    return 0
+  fi
+  save_state
+  if ! "$DOCKER" tag "$old_id" "$ref" >/dev/null 2>&1; then
+    TAILSCALE_RESULT="rollback_failed"
+    return 1
+  fi
+  if compose up -d --no-deps --no-build --pull never --wait --wait-timeout "$WAIT_TIMEOUT" tailscale; then
+    TAILSCALE_RESULT="failed"
+  else
+    TAILSCALE_RESULT="rollback_failed"
+  fi
+  return 1
+}
+
+kill_hook() {
+  local name="$1"
+  # Test hook: simulate a crash right after the named step.
+  if [ "${PEEKABOO_UPDATE_TEST_KILL_AFTER:-}" = "$name" ]; then
+    kill -9 "$$"
+  fi
+}
+
+finish_updated() {
+  local digest="$NEW_DIGEST" previous="$OLD_DIGEST" ts_ok=1 tailscale
+  LAST_WRITTEN="$NEW_DIGEST"
+  FAILED_DIGEST=""
+  save_state
+  if ! update_tailscale; then
+    ts_ok=0
+  fi
+  tailscale="$TAILSCALE_RESULT"
+  STEP="cleanup"
+  save_state
+  kill_hook after_tailscale
+  cleanup_old_images "$NEW_IMAGE_ID" "$OLD_IMAGE_ID"
+  kill_hook after_cleanup
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status updated "$digest" "$previous" "" "$tailscale" "$STATUS_IMAGE"
+  if [ "$ts_ok" = "1" ]; then
+    log "updated to $digest"
+    exit 0
+  fi
+  log "updated to $digest, but the tailscale update failed"
+  exit 1
+}
+
+finish_rolled_back() {
+  local digest="$NEW_DIGEST" previous="$OLD_DIGEST" failed="$FAILED_DIGEST" backup="$BACKUP_FILE" tailscale
+  update_tailscale || true
+  tailscale="$TAILSCALE_RESULT"
+  STEP="cleanup"
+  save_state
+  kill_hook after_tailscale
+  cleanup_old_images "$OLD_IMAGE_ID"
+  kill_hook after_cleanup
+  STATUS_IMAGE="$OLD_IMAGE_ID"
+  clear_txn
+  write_status rolled_back "$digest" "$previous" "$failed" "$tailscale" "$STATUS_IMAGE"
+  log "rolled back to the previous version (backup: ${backup:-none})"
+  exit 1
+}
+
+recover_interrupted() {
+  local cid
+  case "${STEP:-}" in
+    ""|done)
+      return 0
+      ;;
+    pull|compare|backup|tagging)
+      log "clearing interrupted update before the image switch"
+      clear_txn
+      return 0
+      ;;
+    pin)
+      log "restoring the previous image pin from an interrupted update"
+      if ! restore_old_pin; then
+        die "could not restore the previous PEEKABOO_IMAGE pin"
+      fi
+      clear_txn
+      return 0
+      ;;
+    up)
+      cid=$(compose ps -q peekaboo 2>/dev/null | head -n 1 || true)
+      if is_healthy_cid "$cid" "$NEW_IMAGE_ID"; then
+        log "new version is running healthy; finishing the interrupted update"
+        finish_updated
+      fi
+      if [ -n "$cid" ] && is_healthy_cid "$cid" "$OLD_IMAGE_ID"; then
+        # The container was never replaced, so the old service kept running
+        # and its database was not migrated. Put the pin back and keep it.
+        log "old version is still running; restoring the previous pin without restoring the backup"
+        if ! restore_old_pin; then
+          die "could not restore the previous PEEKABOO_IMAGE pin"
+        fi
+        if [ "$OLD_PIN_PRESENT" = "1" ]; then
+          LAST_WRITTEN="$OLD_PIN"
+        else
+          LAST_WRITTEN=""
+        fi
+        FAILED_DIGEST="$NEW_DIGEST"
+        save_state
+        finish_rolled_back
+      fi
+      log "rolling back the interrupted update"
+      do_rollback 0
+      clear_txn
+      return 0
+      ;;
+    rollback)
+      log "completing the interrupted rollback"
+      do_rollback 1
+      finish_rolled_back
+      ;;
+    tailscale|cleanup)
+      log "finishing update left in step $STEP"
+      finish_updated
+      ;;
+    *)
+      log "unknown state step '$STEP'; clearing"
+      clear_txn
+      return 0
+      ;;
+  esac
+}
+
+read_project_dir
+ENV_FILE="$PROJECT_DIR/.env"
+[ -d "$PROJECT_DIR" ] || die "project directory not found: $PROJECT_DIR"
+
+CHANNEL=$(env_get "$ENV_FILE" PEEKABOO_CHANNEL)
+if [ -z "$CHANNEL" ]; then
+  exit 0
+fi
+if [[ "${CHANNEL##*/}" == *:* ]]; then
+  REPO="${CHANNEL%:*}"
+else
+  die "PEEKABOO_CHANNEL must include a tag (got '$CHANNEL')"
+fi
+[ -n "$REPO" ] || die "PEEKABOO_CHANNEL has no repository (got '$CHANNEL')"
+
+# Fail before writing any state if the stack has never been started.
+cid=$(compose ps -aq peekaboo 2>/dev/null | head -n 1 || true)
+if [ -z "$cid" ]; then
+  log "no peekaboo container exists in $PROJECT_DIR; start the stack with 'docker compose up -d' first"
+  exit 1
+fi
+
+mkdir -p "$STATE_DIR"
+exec 9>"$STATE_DIR/lock"
+if ! flock -n 9; then
+  log "another update is already running"
+  exit 0
+fi
+
+load_state
+recover_interrupted
+
+# The container may have changed during recovery; inspect again.
+cid=$(compose ps -aq peekaboo 2>/dev/null | head -n 1 || true)
+if [ -z "$cid" ]; then
+  log "no peekaboo container exists in $PROJECT_DIR; start the stack with 'docker compose up -d' first"
+  exit 1
+fi
+OLD_IMAGE_ID=$(container_field "$cid" '{{.Image}}')
+OLD_DIGEST=$(repo_digest_of "$OLD_IMAGE_ID" "$REPO")
+
+OLD_PIN_PRESENT=$(env_has "$ENV_FILE" PEEKABOO_IMAGE)
+OLD_PIN=$(env_get "$ENV_FILE" PEEKABOO_IMAGE)
+if [ "$OLD_PIN_PRESENT" != "1" ]; then
+  OLD_PIN=""
+fi
+
+if [ -n "$LAST_WRITTEN" ] && [ "$OLD_PIN" != "$LAST_WRITTEN" ]; then
+  write_status pinned "$OLD_DIGEST" "$OLD_DIGEST" "$FAILED_DIGEST" "skipped" "$OLD_IMAGE_ID"
+  log "PEEKABOO_IMAGE was set by hand; skipping (pinned)"
+  exit 0
+fi
+
+STEP="pull"
+NEW_DIGEST=""
+NEW_IMAGE_ID=""
+BACKUP_FILE=""
+DB_DIFFERS=""
+RESTORE_DONE="0"
+save_state
+
+if ! "$DOCKER" pull "$CHANNEL" >/dev/null 2>&1; then
+  previous="$OLD_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status offline "" "$previous" "$FAILED_DIGEST" "skipped" "$STATUS_IMAGE"
+  log "could not pull $CHANNEL (no network?); nothing changed"
+  exit 0
+fi
+NEW_IMAGE_ID=$(image_field "$CHANNEL" '{{.Id}}')
+NEW_DIGEST=$(repo_digest_of "$CHANNEL" "$REPO")
+if [ -z "$NEW_IMAGE_ID" ] || [ -z "$NEW_DIGEST" ]; then
+  previous="$OLD_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status error "" "$previous" "$FAILED_DIGEST" "skipped" "$STATUS_IMAGE"
+  die "could not read the pulled image id or digest for $CHANNEL"
+fi
+save_state
+kill_hook after_pull
+
+if [ "$NEW_DIGEST" = "$OLD_DIGEST" ]; then
+  previous="$OLD_DIGEST"
+  digest="$NEW_DIGEST"
+  failed="$FAILED_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status unchanged "$digest" "$previous" "$failed" "skipped" "$STATUS_IMAGE"
+  log "already running $digest"
+  exit 0
+fi
+
+if [ -n "$FAILED_DIGEST" ] && [ "$NEW_DIGEST" = "$FAILED_DIGEST" ]; then
+  previous="$OLD_DIGEST"
+  digest="$NEW_DIGEST"
+  failed="$FAILED_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status unchanged "$digest" "$previous" "$failed" "skipped" "$STATUS_IMAGE"
+  log "$digest previously failed; not retrying"
+  exit 0
+fi
+
+# Step 3: refuse a locally built current image.
+if [ -z "$OLD_DIGEST" ]; then
+  previous="$OLD_DIGEST"
+  digest="$NEW_DIGEST"
+  failed="$FAILED_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status error "$digest" "$previous" "$failed" "skipped" "$STATUS_IMAGE"
+  log "the running peekaboo image has no registry digest for $REPO (it was built locally or comes from another repository). To switch to automatic updates, set PEEKABOO_IMAGE in .env to a published image (or remove docker-compose.build.yml and COMPOSE_FILE from .env) and start the stack from that image."
+  exit 1
+fi
+
+# Step 4: compare database versions before changing anything.
+STEP="compare"
+save_state
+old_db=$(db_version_of "$OLD_IMAGE_ID")
+new_db=$(db_version_of "$NEW_IMAGE_ID")
+if [ -n "$old_db" ] && [ -n "$new_db" ] && [ "$old_db" = "$new_db" ]; then
+  DB_DIFFERS="0"
+else
+  DB_DIFFERS="1"
+fi
+save_state
+kill_hook after_compare
+
+# Step 5: back up and verify with the old image before switching.
+STEP="backup"
+save_state
+if ! backup_out=$(backup_with_old_image); then
+  previous="$OLD_DIGEST"
+  digest="$NEW_DIGEST"
+  failed="$FAILED_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status error "$digest" "$previous" "$failed" "skipped" "$STATUS_IMAGE"
+  die "pre-update backup failed; nothing changed"
+fi
+BACKUP_FILE=$(printf '%s\n' "$backup_out" | awk 'NF { line = $0 } END { printf "%s", line }')
+BACKUP_FILE=${BACKUP_FILE%$'\r'}
+if [ -z "$BACKUP_FILE" ]; then
+  previous="$OLD_DIGEST"
+  digest="$NEW_DIGEST"
+  failed="$FAILED_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status error "$digest" "$previous" "$failed" "skipped" "$STATUS_IMAGE"
+  die "pre-update backup did not print an archive path; nothing changed"
+fi
+save_state
+if ! verify_backup_with_old_image "$BACKUP_FILE" >/dev/null; then
+  previous="$OLD_DIGEST"
+  digest="$NEW_DIGEST"
+  failed="$FAILED_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status error "$digest" "$previous" "$failed" "skipped" "$STATUS_IMAGE"
+  die "pre-update backup verification failed; nothing changed"
+fi
+kill_hook after_backup
+
+# Step 6: keep the old image as previous, then write the new pin.
+STEP="tagging"
+save_state
+if ! "$DOCKER" tag "$OLD_IMAGE_ID" peekaboo-update:previous >/dev/null; then
+  previous="$OLD_DIGEST"
+  digest="$NEW_DIGEST"
+  failed="$FAILED_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status error "$digest" "$previous" "$failed" "skipped" "$STATUS_IMAGE"
+  die "could not tag the old image as peekaboo-update:previous"
+fi
+STEP="pin"
+save_state
+if ! rewrite_env set "$NEW_DIGEST"; then
+  previous="$OLD_DIGEST"
+  digest="$NEW_DIGEST"
+  failed="$FAILED_DIGEST"
+  STATUS_IMAGE="${NEW_IMAGE_ID:-$OLD_IMAGE_ID}"
+  clear_txn
+  write_status error "$digest" "$previous" "$failed" "skipped" "$STATUS_IMAGE"
+  die "could not write PEEKABOO_IMAGE to $ENV_FILE"
+fi
+kill_hook after_pin
+
+# Step 7: start the new version and check it stays healthy.
+STEP="up"
+save_state
+up_ok=1
+if ! compose up -d --no-deps --no-build --pull never --wait --wait-timeout "$WAIT_TIMEOUT" peekaboo backup; then
+  up_ok=0
+fi
+kill_hook after_up
+if [ "$up_ok" = "1" ]; then
+  p_cid=$(compose ps -q peekaboo 2>/dev/null | head -n 1 || true)
+  b_cid=$(compose ps -q backup 2>/dev/null | head -n 1 || true)
+  if [ -z "$p_cid" ] || [ -z "$b_cid" ]; then
+    up_ok=0
+  else
+    p_restarts=$(container_field "$p_cid" '{{.RestartCount}}' 2>/dev/null || true)
+    b_restarts=$(container_field "$b_cid" '{{.RestartCount}}' 2>/dev/null || true)
+    sleep "$SLEEP_SECONDS"
+    p_cid2=$(compose ps -q peekaboo 2>/dev/null | head -n 1 || true)
+    b_cid2=$(compose ps -q backup 2>/dev/null | head -n 1 || true)
+    if [ "$p_cid2" != "$p_cid" ] || [ "$b_cid2" != "$b_cid" ]; then
+      up_ok=0
+    fi
+    if [ "$up_ok" = "1" ]; then
+      if ! is_healthy_cid "$p_cid" "$NEW_IMAGE_ID"; then up_ok=0; fi
+    fi
+    if [ "$up_ok" = "1" ]; then
+      if ! is_healthy_cid "$b_cid" "$NEW_IMAGE_ID"; then up_ok=0; fi
+    fi
+    if [ "$up_ok" = "1" ]; then
+      p_restarts2=$(container_field "$p_cid" '{{.RestartCount}}' 2>/dev/null || true)
+      b_restarts2=$(container_field "$b_cid" '{{.RestartCount}}' 2>/dev/null || true)
+      if [ "$p_restarts2" != "$p_restarts" ] || [ "$b_restarts2" != "$b_restarts" ]; then
+        up_ok=0
+      fi
+    fi
+  fi
+fi
+if [ "$up_ok" = "1" ]; then
+  kill_hook after_healthy
+  finish_updated
+fi
+
+do_rollback 1
+finish_rolled_back

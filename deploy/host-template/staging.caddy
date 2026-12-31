@@ -1,0 +1,4 @@
+# Staging game site. docker-compose.staging.yml mounts this file at
+# /etc/caddy/staging.caddy, mounts the staging release root and sets the
+# STAGING_GAME_* variables. It uses the same layout as the production site.
+import game_site {$STAGING_GAME_HOST} {$STAGING_GAME_RELEASES_ROOT}/live/web 127.0.0.1:{$STAGING_GAME_PUBLISH_PORT}

@@ -58,5 +58,8 @@ echo "$got"
 archive=$("$docker" exec "$container" peekaboo backup --config /etc/peekaboo/peekaboo.toml | tail -n 1)
 "$docker" exec "$container" peekaboo backup verify --file "$archive" >/dev/null
 
-TAILSCALE_HOST=peekaboo.example.ts.net PEEKABOO_ADMIN=admin@example.com \
-  "$docker" compose --env-file "$tmp/empty.env" config --quiet
+export TAILSCALE_HOST=peekaboo.example.ts.net
+export PEEKABOO_ADMIN=admin@example.com
+"$docker" compose --env-file "$tmp/empty.env" config --quiet
+"$docker" compose --env-file "$tmp/empty.env" \
+  -f docker-compose.yml -f docker-compose.build.yml config --quiet

@@ -1,0 +1,36 @@
+[Unit]
+Description=Peekaboo game release (%i)
+After=local-fs.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+# %i is <game>.<server>.<verb>. Verb is one of tick, apply, apply-force,
+# rollback, restart, restart-force, discard, hold-set, hold-clear.
+ExecStart=/usr/local/bin/peekaboo-ctl release run %i
+# waiting (4) and busy (8) are normal outcomes, not unit failures.
+SuccessExitStatus=4 8
+TimeoutStartSec=30min
+
+# Hardening. The release tool needs the Docker socket and writes releases,
+# state and lock files under /var/lib/peekaboo-releases and signal files under
+# /run (including game-owned folders, so CAP_DAC_OVERRIDE is kept). If a
+# release config uses another root or signal folder, add it to ReadWritePaths
+# in a drop-in (systemctl edit peekaboo-release@.service).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+AmbientCapabilities=
+ReadWritePaths=/run /var/lib/peekaboo-releases

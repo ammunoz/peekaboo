@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -19,6 +20,13 @@ import (
 	"github.com/ammunoz/peekaboo/internal/ops"
 )
 
+// version and commit are set at build time with
+// -ldflags "-X main.version=... -X main.commit=...".
+var (
+	version = "dev"
+	commit  = "dev"
+)
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -28,17 +36,23 @@ func usage(w *os.File) {
 
 commands:
   serve          run the helper daemon (socket-activated or on --socket PATH)
+  release        stage, apply, roll back and inspect game releases
   adapter add    validate and register an adapter TOML file
   adapter test   run an adapter's probe only
   hold set       create the hold file under the native lock
   hold clear     remove the hold file under the native lock
   hold status    show hold support and current hold state
+  version        print the version
 
 defaults: --socket /run/peekaboo-ctl/control.sock --adapters-dir /etc/peekaboo/adapters.d
 `)
 }
 
 func run(args []string, stdout, stderr *os.File) int {
+	return runWithIO(args, os.Stdin, stdout, stderr)
+}
+
+func runWithIO(args []string, stdin io.Reader, stdout, stderr *os.File) int {
 	if len(args) == 0 {
 		usage(stderr)
 		return 2
@@ -46,10 +60,14 @@ func run(args []string, stdout, stderr *os.File) int {
 	switch args[0] {
 	case "serve":
 		return serveCmd(args[1:], stderr)
+	case "release":
+		return releaseCmd(args[1:], stdin, stdout, stderr)
 	case "adapter":
 		return adapterCmd(args[1:], stdout, stderr)
 	case "hold":
 		return holdCmd(args[1:], stdout, stderr)
+	case "version":
+		return versionCmd(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -351,11 +369,27 @@ func holdCmd(args []string, stdout, stderr *os.File) int {
 		_ = printJSON(stdout, map[string]any{"game_id": game, "server_id": server, "hold": false})
 		return 0
 	default: // status
-		supported, held := ops.HoldStatus(a)
-		_ = printJSON(stdout, map[string]any{
+		st := ops.ReadHoldState(a)
+		out := map[string]any{
 			"game_id": game, "server_id": server,
-			"hold_supported": supported, "hold": held,
-		})
+			"hold_supported": st.Supported, "hold": st.Held,
+		}
+		if st.Unknown {
+			out["hold_unknown"] = true
+		}
+		if st.Error != "" {
+			out["hold_error"] = st.Error
+		}
+		if st.Actor != "" {
+			out["hold_actor"] = st.Actor
+		}
+		if st.Reason != "" {
+			out["hold_reason"] = st.Reason
+		}
+		if st.At != 0 {
+			out["hold_at"] = st.At
+		}
+		_ = printJSON(stdout, out)
 		return 0
 	}
 }

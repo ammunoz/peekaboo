@@ -1,0 +1,70 @@
+# Caddy site for the game host template (Caddy 2.11+; the image is pinned in
+# .env.example). The admin API is off. Caddy obtains and renews the TLS
+# certificates (ACME) itself on ports 80 and 443.
+#
+# PEEKABOO_TELEMETRY_HOST is the telemetry-only site. GAME_HOST serves the
+# game: same-origin /telemetry, WebSocket upgrades to the game port, and the
+# current release's web/ files from GAME_RELEASES_ROOT/live/web.
+{
+	admin off
+}
+
+# Same /telemetry limits as deploy/caddy/peekaboo.caddy: 32 KiB body cap,
+# POST/OPTIONS only, access log skipped and the client IP header overwritten
+# with the real peer address.
+(telemetry) {
+	@not_allowed not method POST OPTIONS
+	respond @not_allowed 405
+
+	request_body {
+		max_size 32768
+	}
+
+	log_skip
+
+	reverse_proxy 127.0.0.1:8789 {
+		header_up X-Peekaboo-Client-IP {remote_host}
+	}
+}
+
+# One game site. Arguments: host, web root, game upstream.
+(game_site) {
+	{args[0]} {
+		handle /telemetry {
+			import telemetry
+		}
+
+		# WebSocket upgrades go to the game on any path; otherwise static.
+		@websocket {
+			header Connection *Upgrade*
+			header Upgrade websocket
+		}
+		handle @websocket {
+			reverse_proxy {args[2]}
+		}
+
+		handle {
+			root * {args[1]}
+			encode zstd gzip
+			header Cache-Control no-cache
+			# Uncomment for threaded web exports that need SharedArrayBuffer:
+			# header Cross-Origin-Opener-Policy same-origin
+			# header Cross-Origin-Embedder-Policy require-corp
+			file_server
+		}
+	}
+}
+
+# Telemetry on its own hostname.
+{$PEEKABOO_TELEMETRY_HOST} {
+	@telemetry path /telemetry
+	handle @telemetry {
+		import telemetry
+	}
+}
+
+import game_site {$GAME_HOST} {$GAME_RELEASES_ROOT}/live/web 127.0.0.1:{$GAME_PUBLISH_PORT}
+
+# Staging site, off by default. Mount staging-disabled.caddy at the default
+# path; docker-compose.staging.yml mounts staging.caddy and sets this variable.
+import {$CADDY_STAGING_IMPORT:/etc/caddy/staging-disabled.caddy}

@@ -11,6 +11,10 @@ PREFIX="/opt/peekaboo"
 ETC_DIR="/etc/peekaboo"
 DATA_DIR="/var/lib/peekaboo"
 BACKUP_DIR="/var/backups/peekaboo"
+BACKUP_HOOK_BIN="/usr/local/sbin/peekaboo-backup-hook"
+BACKUP_HOOK_CONF="/etc/peekaboo-backup-hook.conf"
+BACKUP_HOOK_STATE="/var/lib/peekaboo-backup-hook"
+BACKUP_HOOK_STATUS="/var/lib/peekaboo-update/backup-hook.json"
 UNIT_DIR="/etc/systemd/system"
 CADDYFILE="/etc/caddy/Caddyfile"
 CADDY_FRAGMENT="/etc/caddy/conf.d/peekaboo.caddy"
@@ -22,9 +26,9 @@ usage() {
 	cat <<'EOF'
 Usage: sudo deploy/uninstall.sh [--purge] [--dry-run]
 
-  --purge    also delete /etc/peekaboo, /var/lib/peekaboo,
-             /var/backups/peekaboo, /run/peekaboo-ctl and the peekaboo
-             system user/group
+  --purge    also delete /etc/peekaboo, /etc/peekaboo-backup-hook.conf,
+             /var/lib/peekaboo, /var/backups/peekaboo, /run/peekaboo-ctl
+             and the peekaboo system user/group
   --dry-run  print actions without changing the host
   -h, --help show this help
 
@@ -64,11 +68,11 @@ fi
 
 # Stop and disable units (ignore units that were never installed).
 if [ "$DRY_RUN" -eq 1 ]; then
-	printf '+ systemctl disable --now peekaboo.service peekaboo-firewall.service peekaboo-backup.timer peekaboo-ctl.socket\n'
-	printf '+ systemctl stop peekaboo-ctl@main.service\n'
+	printf '+ systemctl disable --now peekaboo.service peekaboo-firewall.service peekaboo-backup.timer peekaboo-backup-hook.timer peekaboo-ctl.socket\n'
+	printf '+ systemctl stop peekaboo-ctl@main.service peekaboo-backup-hook.service\n'
 else
-	systemctl disable --now peekaboo.service peekaboo-firewall.service peekaboo-backup.timer peekaboo-ctl.socket 2>/dev/null || true
-	systemctl stop 'peekaboo-ctl@main.service' 2>/dev/null || true
+	systemctl disable --now peekaboo.service peekaboo-firewall.service peekaboo-backup.timer peekaboo-backup-hook.timer peekaboo-ctl.socket 2>/dev/null || true
+	systemctl stop 'peekaboo-ctl@main.service' peekaboo-backup-hook.service 2>/dev/null || true
 fi
 
 # Files installed by deploy/install.sh.
@@ -79,6 +83,8 @@ for f in \
 	"${UNIT_DIR}/peekaboo-ctl@.service" \
 	"${UNIT_DIR}/peekaboo-backup.service" \
 	"${UNIT_DIR}/peekaboo-backup.timer" \
+	"${UNIT_DIR}/peekaboo-backup-hook.service" \
+	"${UNIT_DIR}/peekaboo-backup-hook.timer" \
 	"${TMPFILES_DEST}" \
 	"${NFT_DEST}" \
 	"${CADDY_FRAGMENT}" \
@@ -98,7 +104,16 @@ for d in "${UNIT_DIR}/peekaboo-ctl@.service.d" "${UNIT_DIR}/caddy.service.d"; do
 	fi
 done
 
-run rm -f "${PREFIX}/bin/peekaboo" "${PREFIX}/bin/peekaboo-ctl"
+run rm -f "${PREFIX}/bin/peekaboo" "${PREFIX}/bin/peekaboo-ctl" "$BACKUP_HOOK_BIN"
+run rm -rf "$BACKUP_HOOK_STATE"
+run rm -f "$BACKUP_HOOK_STATUS"
+if [ -d "$(dirname "$BACKUP_HOOK_STATUS")" ]; then
+	if [ "$DRY_RUN" -eq 1 ]; then
+		printf '+ rmdir --ignore-fail-on-non-empty %q\n' "$(dirname "$BACKUP_HOOK_STATUS")"
+	else
+		rmdir --ignore-fail-on-non-empty "$(dirname "$BACKUP_HOOK_STATUS")" 2>/dev/null || true
+	fi
+fi
 if [ -d "${PREFIX}/bin" ]; then
 	if [ "$DRY_RUN" -eq 1 ]; then
 		printf '+ rmdir --ignore-fail-on-non-empty %q\n' "${PREFIX}/bin"
@@ -136,6 +151,7 @@ fi
 
 if [ "$PURGE" -eq 1 ]; then
 	run rm -rf "${ETC_DIR}" "${DATA_DIR}" "${BACKUP_DIR}" /run/peekaboo-ctl
+	run rm -f "$BACKUP_HOOK_CONF"
 	if id "$PEEKABOO_USER" >/dev/null 2>&1; then
 		run userdel "$PEEKABOO_USER"
 	fi

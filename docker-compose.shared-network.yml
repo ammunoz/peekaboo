@@ -1,0 +1,9 @@
+# Join the shared Docker network created by deploy/install-docker-host.sh.
+# Enable it in .env with:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.shared-network.yml
+# The network name defaults to peekaboo; override it with PEEKABOO_NETWORK.
+# Needs Docker Compose 2.24.4 or newer for the !override tag.
+networks:
+  default: !override
+    external: true
+    name: ${PEEKABOO_NETWORK:-peekaboo}

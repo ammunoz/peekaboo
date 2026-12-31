@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peekaboo.local/contracts/release-archive.schema.json",
+  "title": "peekaboo release archive manifest",
+  "description": "release.json inside a release archive. The archive is a tar (plain or gzip) with release.json, server/ files and optionally web/ files. Paths are relative, at most 8 parts; each part uses only A-Z a-z 0-9 . _ - and does not start with a dot. commit is \"unknown\" or 7 to 64 hex characters; metadata is at most 1024 bytes of UTF-8 without control characters; file hashes are lowercase SHA-256 hex.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "commit", "metadata", "files"],
+  "properties": {
+    "schema": { "type": "integer", "const": 1 },
+    "commit": {
+      "type": "string",
+      "pattern": "^(unknown|[0-9A-Fa-f]{7,64})$"
+    },
+    "metadata": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "files": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^(server|web)(/[A-Za-z0-9_-][A-Za-z0-9._-]*){1,7}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    }
+  }
+}

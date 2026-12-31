@@ -1,0 +1,19 @@
+# Minimal runtime for a Godot Linux Server export. Build, push and pin the
+# resulting image by digest in .env (GAME_RUNTIME_IMAGE). Debian 12 provides
+# glibc 2.36 (2.34 or newer is required) and bash for the healthcheck and
+# stop-entrypoint.sh. Push an image for the host's architecture; the game
+# binary must match it.
+FROM debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bash \
+      ca-certificates \
+      libatomic1 \
+      libstdc++6 \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 10002 game \
+ && useradd --uid 10002 --gid 10002 --no-create-home --shell /usr/sbin/nologin game
+
+USER 10002:10002
+WORKDIR /game

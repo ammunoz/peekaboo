@@ -1,0 +1,36 @@
+# Opt-in dashboard operations for the Docker Compose stack.
+# Enable in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.helper.yml
+# (or pass -f docker-compose.yml -f docker-compose.helper.yml).
+# Needs the host tools installed by deploy/install-docker-host.sh: the
+# peekaboo-ctl helper socket, root-owned adapter files in
+# /etc/peekaboo/adapters.d, and optionally the Docker image updater status in
+# /var/lib/peekaboo-update. The mounts are read-only; never mount the Docker
+# socket into the peekaboo service.
+services:
+  peekaboo:
+    # Remove the two empty flags from the image's default command so the
+    # service uses the helper socket and adapter directory defaults.
+    command:
+      - serve
+      - --config
+      - /etc/peekaboo/peekaboo.toml
+    volumes:
+      - type: bind
+        source: /run/peekaboo-ctl
+        target: /run/peekaboo-ctl
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/peekaboo/adapters.d
+        target: /etc/peekaboo/adapters.d
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/peekaboo-update
+        target: /var/lib/peekaboo-update
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly Peekaboo off-site backup hook
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5m
+Unit=peekaboo-backup-hook.service
+
+[Install]
+WantedBy=timers.target

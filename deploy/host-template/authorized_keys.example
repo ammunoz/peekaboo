@@ -1,0 +1,6 @@
+# ~deploy/.ssh/authorized_keys (owned by deploy, mode 0600; .ssh mode 0700).
+# One line per CI deploy key. "restrict" disables pty, forwarding, agent and
+# user rc; command= forces every session through the gate. Replace the key
+# with the public half of a key generated only for releases, and optionally
+# restrict from= to the CI egress addresses.
+restrict,command="/usr/local/sbin/peekaboo-release-gate" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleReplaceWithYourPublicKey ci-release

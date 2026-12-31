@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peekaboo.local/contracts/release-result.schema.json",
+  "title": "peekaboo-ctl release result",
+  "description": "One-line JSON printed by peekaboo-ctl release commands and stored by release run. Full CLI results include every field from schema through message; game is present for status; invocation_id is present in the per-invocation result file written by release run. When release trigger times out waiting for the unit it prints only {\"schema\":1,\"result\":\"started\"}.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "result"],
+  "properties": {
+    "schema": { "type": "integer", "const": 1 },
+    "result": {
+      "enum": [
+        "staged",
+        "applied",
+        "rolled_back",
+        "restarted",
+        "discarded",
+        "idle",
+        "status",
+        "started",
+        "error",
+        "refused",
+        "waiting",
+        "failed_rolled_back",
+        "rollback_failed",
+        "rejected",
+        "busy"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "",
+        "game_running",
+        "unknown_state",
+        "drain_unconfirmed",
+        "held",
+        "release_waiting",
+        "no_previous",
+        "previous_incomplete"
+      ]
+    },
+    "changed": { "type": "boolean" },
+    "release": { "$ref": "#/$defs/releaseRef" },
+    "current": { "$ref": "#/$defs/releaseRef" },
+    "previous": { "$ref": "#/$defs/releaseRef" },
+    "waiting": { "$ref": "#/$defs/releaseRef" },
+    "message": { "type": "string" },
+    "game": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["held"],
+      "properties": {
+        "held": { "type": "boolean" },
+        "held_error": { "type": "string" },
+        "running": { "type": ["boolean", "null"] },
+        "running_release": { "type": "string" },
+        "restart_policy": { "type": "string" },
+        "running_error": { "type": "string" },
+        "status": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["known", "drained", "draining", "active_matches", "version", "build_id"],
+          "properties": {
+            "known": { "type": "boolean" },
+            "drained": { "type": "boolean" },
+            "draining": { "type": "boolean" },
+            "active_matches": { "type": "integer", "minimum": 0 },
+            "version": { "type": "string" },
+            "build_id": { "type": "string" },
+            "reason": { "type": "string" }
+          }
+        }
+      }
+    },
+    "invocation_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    }
+  },
+  "$defs": {
+    "releaseRef": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "commit", "metadata", "staged_at"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$"
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "^(unknown|[0-9A-Fa-f]{7,64})$"
+            },
+            "metadata": { "type": "string", "maxLength": 1024 },
+            "staged_at": { "type": "string", "format": "date-time" }
+          }
+        }
+      ]
+    }
+  }
+}

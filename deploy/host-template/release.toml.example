@@ -1,0 +1,31 @@
+# Copy to /etc/peekaboo/releases.d/my-game.prod-1.toml (root-owned, not
+# group/world writable). The file name must be <game_id>.<server_id>.toml.
+# Values must match .env and docker-compose.yml in the template directory.
+game_id = "my-game"
+server_id = "prod-1"
+root = "/var/lib/peekaboo-releases/my-game.prod-1"
+lock_file = "/var/lib/peekaboo-releases/my-game.prod-1/lock"
+hold_file = "/var/lib/peekaboo-releases/my-game.prod-1/hold"
+keep = 3
+web = true
+
+[limits]
+archive_bytes = 536870912
+file_bytes = 268435456
+files = 256
+
+[game]
+status_file = "/run/my-game/status.json"
+status_max_age = "10s"
+drain_file = "/run/my-game/drain"
+drain_timeout = "30s"
+stop_file = "/run/my-game/stop"
+stop_timeout = "15s"
+
+[compose]
+project = "game-host"
+directory = "/opt/game-host"
+files = ["docker-compose.yml"]
+env_file = ".env"
+service = "game"
+health_timeout = "60s"

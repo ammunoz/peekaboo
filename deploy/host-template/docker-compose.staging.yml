@@ -1,0 +1,24 @@
+# Merge override for the caddy service to serve the staging game site.
+# Use it with -f docker-compose.yml -f docker-compose.staging.yml and set
+# STAGING_GAME_HOST, STAGING_GAME_RELEASES_ROOT and STAGING_GAME_PUBLISH_PORT
+# in .env (see staging.md). Create the staging release root/live folder first.
+services:
+  caddy:
+    environment:
+      CADDY_STAGING_IMPORT: /etc/caddy/staging.caddy
+      STAGING_GAME_HOST: ${STAGING_GAME_HOST:?set STAGING_GAME_HOST in .env}
+      STAGING_GAME_RELEASES_ROOT: ${STAGING_GAME_RELEASES_ROOT:?set STAGING_GAME_RELEASES_ROOT in .env}
+      STAGING_GAME_PUBLISH_PORT: ${STAGING_GAME_PUBLISH_PORT:?set STAGING_GAME_PUBLISH_PORT in .env}
+    volumes:
+      - type: bind
+        source: ./staging.caddy
+        target: /etc/caddy/staging.caddy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STAGING_GAME_RELEASES_ROOT:?set STAGING_GAME_RELEASES_ROOT in .env}
+        target: ${STAGING_GAME_RELEASES_ROOT:?set STAGING_GAME_RELEASES_ROOT in .env}
+        read_only: true
+        bind:
+          create_host_path: false
