@@ -202,9 +202,11 @@ function RuleEditModal(props: {
                 {paramEntries.map((key) => (
                   <label class="field" for={`rule-param-${key}`} key={key}>
                     <span>{humanizeKey(key)}</span>
+                    {/* Preact 11 requires list on the text branch of a dynamic input type. */}
                     <input
                       id={`rule-param-${key}`}
                       type={isNum[key] ? "number" : "text"}
+                      list={undefined}
                       step={isNum[key] ? "any" : undefined}
                       value={values[key] || ""}
                       disabled={busy}

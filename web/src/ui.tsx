@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX } from "preact";
+import type { ButtonHTMLAttributes, ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
@@ -85,7 +85,7 @@ export function HealthPill({ health, tiny, dot = true }: { health: Health | stri
 
 type ButtonVariant = "default" | "primary" | "danger" | "ghost";
 
-export interface ButtonProps extends Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "size" | "icon"> {
+export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "size" | "icon"> {
   variant?: ButtonVariant;
   size?: "sm";
   icon?: string;

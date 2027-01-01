@@ -13,7 +13,7 @@ Everything here uses loopback addresses and dev mode only. For a production VPS 
 |---|---|---|
 | Godot | **4.5+** (tested; 4.2 best-effort, Godot 3 unsupported) | running the example game and the addon tests |
 | Go | **1.27** (see `go.mod`) | building `peekaboo` and `peekaboo-ctl` from source |
-| Node.js | **24** | rebuilding the embedded web UI during `make build` (only if `web/dist` must be rebuilt; `make build` always runs the web build) |
+| Node.js | **26** | rebuilding the embedded web UI during `make build` (only if `web/dist` must be rebuilt; `make build` always runs the web build) |
 | `curl`, `jq` | any recent | API checks and `make conformance` |
 | `make`, a POSIX shell | — | the commands below |
 
