@@ -399,3 +399,63 @@ func TestClientNeverGetsLivenessAlertsAndCrashRate(t *testing.T) {
 		t.Fatal("server_down allowed for client")
 	}
 }
+
+func TestSlowFramesThreshold(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	start := time.Unix(1700000000, 0).UTC()
+	clock := newFakeClock(start)
+	servers := []string{"prod-high", "prod-low", "prod-client"}
+	for _, id := range servers {
+		if err := st.CreateServer(ctx, &store.Server{GameID: "game-a", ServerID: id, Kind: "dedicated", CreatedAt: start.UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+		rules, err := st.ListAlertRules(ctx, "game-a", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rules {
+			r.Enabled = r.Kind == store.AlertSlowFrames
+			if err := st.UpdateAlertRule(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	now := clock.Now().UnixMilli()
+	cases := []struct {
+		server string
+		metric string
+		value  float64
+	}{
+		{"prod-high", "frame_ms.p95", 60},
+		{"prod-low", "frame_ms.p95", 30},
+		{"prod-client", "client.frame_rate.p95", 60},
+	}
+	for _, tc := range cases {
+		if err := st.InsertSamples(ctx, "game-a", tc.server, []store.Sample{{Metric: tc.metric, TS: now, Value: tc.value}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := hub.New(hub.WithStore(st), hub.WithClock(clock.Now))
+	ev := New(Config{Store: st, Hub: h, Now: clock.Now})
+	if err := ev.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := st.ListAlerts(ctx, "game-a", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byServer := map[string][]store.Alert{}
+	for _, a := range alerts {
+		byServer[a.ServerID] = append(byServer[a.ServerID], a)
+	}
+	if got := byServer["prod-high"]; len(got) != 1 || got[0].Kind != store.AlertSlowFrames || got[0].State != store.AlertFiring {
+		t.Fatalf("prod-high alerts = %+v, want firing slow_frames", got)
+	}
+	if got := byServer["prod-low"]; len(got) != 0 {
+		t.Fatalf("prod-low alerts = %+v, want none", got)
+	}
+	if got := byServer["prod-client"]; len(got) != 0 {
+		t.Fatalf("prod-client alerts = %+v, want none", got)
+	}
+}

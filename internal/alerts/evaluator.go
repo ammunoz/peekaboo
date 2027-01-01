@@ -352,7 +352,7 @@ func (e *Evaluator) evaluate(ctx context.Context, rule store.AlertRule, srv stor
 		if err := e.st.ReadDB().QueryRowContext(ctx, `
 			SELECT count(*), COALESCE(max(value), 0) FROM samples
 			WHERE game_id = ? AND server_id = ? AND ts >= ?
-			  AND metric IN ('p95_frame_ms', 'frame_ms.p95', 'client.frame_rate.p95', 'fps_p95_frame_ms')`,
+			  AND metric IN ('p95_frame_ms', 'frame_ms.p95', 'fps_p95_frame_ms')`,
 			srv.GameID, srv.ServerID, since).Scan(&n, &p95); err != nil {
 			return false, 0, "", ctxObj
 		}

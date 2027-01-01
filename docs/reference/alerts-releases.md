@@ -17,7 +17,7 @@ never overwritten.
 | `server_hung` | dedicated | `{}` | 15 / 30 | health is `unresponsive` |
 | `crash_loop` | dedicated | `{"window_s":600,"min_unclean":3}` | 0 / 300 | ≥ `min_unclean` unclean server exits (`clean=0`, ended) in the window |
 | `crash_loop` | client | `{"window_s":3600,"min_runs":10,"crash_rate":0.2}` | 0 / 300 | at least `min_runs` client runs and crash rate ≥ `crash_rate` |
-| `slow_frames` | all | `{"p95_frame_ms":50,"window_s":60}` | 0 / 60 | a `p95_frame_ms`/`frame_ms.p95`/`client.frame_rate.p95` sample above threshold in the window (silent when the metric is absent) |
+| `slow_frames` | dedicated | `{"p95_frame_ms":50,"window_s":60}` | 0 / 60 | a `p95_frame_ms`/`frame_ms.p95` sample above threshold in the window (silent when the metric is absent) |
 | `memory` | all | `{"percent":90}` | 0 / 60 | gauge `mem.used_pct` (or `memory.used_pct`, `memory.percent`, `mem_percent`, or `params.metric`) above threshold |
 | `error_spike` | all | `{"window_s":300,"threshold":10}` | 0 / 300 | more than `threshold` error events in the window |
 | `ingest_silent` | dedicated | `{"silence_s":300}` | 0 / 60 | health is `ok` and no ingest (events/batches/errors/samples) for more than `silence_s` |
