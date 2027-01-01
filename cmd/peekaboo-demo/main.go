@@ -240,6 +240,7 @@ func ensureEmpty(ctx context.Context, st *store.Store) error {
 	for _, table := range []string{
 		"events", "runs", "samples", "feedback_responses",
 		"feedback_prompts", "error_groups", "error_events",
+		"installs", "install_days",
 	} {
 		var n int64
 		if err := st.ReadDB().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&n); err != nil {
@@ -280,6 +281,11 @@ func (s *seeder) markClientDay(ts int64) {
 func (s *seeder) seedAll() error {
 	for i := demoDays - 1; i >= 0; i-- {
 		if err := s.seedBucket(i); err != nil {
+			return err
+		}
+	}
+	if s.clientServerID != "" {
+		if err := s.seedClientRuns(); err != nil {
 			return err
 		}
 	}
@@ -365,11 +371,6 @@ func (s *seeder) seedBucket(i int) error {
 		rel: rel, crashed: crashed,
 	}
 
-	if s.clientServerID != "" {
-		if err := s.seedClientRuns(i, bucketStart, bucketEnd, rel); err != nil {
-			return err
-		}
-	}
 	if err := s.seedSamples(i, runID, runStart, runEnd); err != nil {
 		return err
 	}
@@ -401,45 +402,99 @@ func (s *seeder) seedBucket(i int) error {
 	return s.flushEvents()
 }
 
-func (s *seeder) seedClientRuns(i int, bucketStart, bucketEnd int64, rel releaseInfo) error {
-	platforms := []string{"linux", "windows"}
-	for k := 0; k < 2; k++ {
-		start := bucketStart + int64(3+k*9)*60*60*1000
-		duration := int64((30+s.rng.Intn(61))*60*1000) + int64(s.rng.Intn(1000))*1000
-		end := start + duration
-		if end > bucketEnd-10*60*1000 {
-			end = bucketEnd - 10*60*1000
+// seedClientRuns seeds a synthetic client audience over roughly 60 days:
+// a spread of installs per platform and release, client runs, frame-rate
+// samples (with a share of slow installs under 30 FPS) and install touches.
+func (s *seeder) seedClientRuns() error {
+	const (
+		days         = 60
+		installCount = 24
+	)
+	platforms := []string{"windows", "linux", "macos"}
+	round2 := func(v float64) float64 {
+		return float64(int(v*100+0.5)) / 100
+	}
+	for dayOffset := days - 1; dayOffset >= 0; dayOffset-- {
+		bucketEnd := s.nowMS - int64(dayOffset)*dayMS
+		bucketStart := bucketEnd - dayMS
+		rel := demoReleases[releaseIndex(dayOffset)]
+		for n := 1; n <= installCount; n++ {
+			firstOffset := ((installCount - n) * (days - 1)) / (installCount - 1)
+			if dayOffset > firstOffset {
+				continue
+			}
+			// Every install reports on its first day; later days are sparse so
+			// the daily chart has returning installs without a flat line.
+			if dayOffset < firstOffset && s.rng.Intn(100) >= 35 {
+				continue
+			}
+			platform := platforms[(n-1)%len(platforms)]
+			installID := fmt.Sprintf("demo-install-%019d", n)
+			startHour := 4 + s.rng.Intn(12)
+			start := bucketStart + int64(startHour)*60*60*1000 + int64(s.rng.Intn(60))*60*1000
+			duration := int64((20+s.rng.Intn(61))*60*1000) + int64(s.rng.Intn(1000))*1000
+			end := start + duration
+			limit := bucketEnd - 10*60*1000
+			if end > limit {
+				end = limit
+			}
+			if end <= start {
+				continue
+			}
+			runID := fmt.Sprintf("demo-crun-%02d-%02d", dayOffset, n)
+			reason := "stopped"
+			clean := true
+			if s.rng.Intn(100) < 8 {
+				reason = "crashed"
+				clean = false
+			}
+			if err := s.st.UpsertRun(s.ctx, store.Run{
+				GameID:       s.gameID,
+				ServerID:     s.clientServerID,
+				RunID:        runID,
+				Kind:         "client",
+				AppVersion:   rel.appVersion,
+				BuildID:      rel.buildID,
+				Platform:     platform,
+				ManifestHash: s.manifestHash,
+				InstallID:    installID,
+				StartedAt:    start,
+			}); err != nil {
+				return err
+			}
+			if err := s.st.EndRun(s.ctx, s.gameID, s.clientServerID, runID, end, reason, clean); err != nil {
+				return err
+			}
+			s.markClientDay(start)
+			s.markClientDay(end)
+			if err := s.st.TouchInstall(s.ctx, store.InstallTouch{
+				GameID:    s.gameID,
+				InstallID: installID,
+				Platform:  platform,
+				Release:   rel.appVersion,
+				At:        start,
+			}); err != nil {
+				return err
+			}
+
+			// A quarter of installs sit under 30 FPS at the slow end.
+			slow := 32 + s.rng.Float64()*12
+			median := 55 + s.rng.Float64()*10
+			if n%4 == 0 {
+				slow = 24 + s.rng.Float64()*5
+				median = slow + 8 + s.rng.Float64()*8
+			}
+			ts := start + (end-start)/2
+			recordID := fmt.Sprintf("demo-cfr-%02d-%02d", dayOffset, n)
+			samples := []store.Sample{
+				{RunID: runID, Metric: "client.frame_rate.p50", TS: ts, Value: round2(median)},
+				{RunID: runID, Metric: "client.frame_rate.p95", TS: ts, Value: round2(slow)},
+			}
+			if err := s.st.InsertClientSamples(s.ctx, s.gameID, s.clientServerID, recordID, samples); err != nil {
+				return err
+			}
+			s.markClientDay(ts)
 		}
-		if end <= start {
-			continue
-		}
-		runID := fmt.Sprintf("demo-crun-%02d-%d", i, k)
-		installID := fmt.Sprintf("demo-install-%02d", k+1)
-		reason := "stopped"
-		clean := true
-		if k == 1 && i%7 == 0 {
-			reason = "crashed"
-			clean = false
-		}
-		if err := s.st.UpsertRun(s.ctx, store.Run{
-			GameID:       s.gameID,
-			ServerID:     s.clientServerID,
-			RunID:        runID,
-			Kind:         "client",
-			AppVersion:   rel.appVersion,
-			BuildID:      rel.buildID,
-			Platform:     platforms[k%len(platforms)],
-			ManifestHash: s.manifestHash,
-			InstallID:    installID,
-			StartedAt:    start,
-		}); err != nil {
-			return err
-		}
-		if err := s.st.EndRun(s.ctx, s.gameID, s.clientServerID, runID, end, reason, clean); err != nil {
-			return err
-		}
-		s.markClientDay(start)
-		s.markClientDay(end)
 	}
 	return nil
 }

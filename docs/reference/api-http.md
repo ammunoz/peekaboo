@@ -50,7 +50,7 @@ Roles order: `viewer < moderator < operator < owner`. Grants come from the roles
 Screens returned by `/nav` per game, in this order: `overview`, `crashes`, `explore` (always
 present); then capability screens from the game's current manifest: `rooms` → `live`, `matches` →
 `matches`, `scores` → `scores`, `participation` → `participation`, `players` → `players` and
-`engagement`, `feedback` → `feedback`; then `alerts` and `releases` (always present, core); then
+`engagement`, `feedback` → `feedback`; then `audience`, `alerts` and `releases` (always present, core); then
 `operations` for `operator`/`owner` when the game has a `dedicated` server with a registered adapter;
 finally `audit` for `operator` and `owner` on that game. The UI renders screens from this list only.
 
@@ -96,7 +96,7 @@ Requires `viewer`.
   "release":{"manifest_hash":"sha256:...","app_version":"1.0.0","build_id":"abc","run_id":"i_...","server_id":"prod","started_at":0},
   "servers":[{
     "server_id":"prod","kind":"dedicated","health":"ok","connected":true,
-    "app_version":"1.0.0","build_id":"abc","addon_version":"0.2.0","addon_commit":"<40-hex>",
+    "app_version":"1.0.0","build_id":"abc","addon_version":"0.3.0","addon_commit":"<40-hex>",
     "manifest_hash":"sha256:...","drift":false,
     "run_id":"i_...","last_seen_at":0,"last_heartbeat":0,"gauges":{"rooms.open":3}
   }],
@@ -143,7 +143,7 @@ Requires `viewer`.
   "capabilities":["core","gauges"],"manifest_capabilities":["rooms","players"],
   "manifest_hash":"sha256:...","current_manifest_hash":"sha256:...","drift":false,
   "run_id":"i_...","app_version":"1.0.0","build_id":"abc",
-  "addon_version":"0.2.0","addon_commit":"<40-hex>",
+  "addon_version":"0.3.0","addon_commit":"<40-hex>",
   "last_seen_at":0,"last_heartbeat":0,"gauges":{"rooms.open":3}
 }]}
 ```
@@ -887,6 +887,74 @@ appear only when the game's manifest declares the matching capability:
                   "baseline":{"count":1,"conversion":100}}]
  }}
 ```
+
+### Audience (installs and performance)
+
+Always available (no capability gate), read-only and game-scoped; denied requests are audited as
+`audience.installs` and `audience.performance`. Both accept optional `platform` and `release`
+filters and no `server` filter. `range` is `7d`, `30d` or `90d` for installs (default `30d`) and
+`7d` or `30d` for performance (default `30d`); any other value returns
+`400 {"error":"invalid_range"}`. "N days" means the UTC calendar days from today-(N-1) through
+today, starting at 00:00Z of the first day. Counts cover installs, not people.
+
+#### GET /api/v1/games/{g}/audience/installs?range=&platform=&release=
+
+```json
+{"range":"30d","since_ms":1700000000000,
+ "kpis":{"total_installs":0,"new":0,"new_prior":null,"active_today":0,"new_today":0,
+         "active_30d":0,"returning_30d_pct":null},
+ "daily":[{"day":"2026-12-01","new":0,"returning":0}],
+ "by_platform":[{"key":"windows","installs":0}],
+ "by_release":[{"key":"1.4.0","installs":0}],
+ "platforms":["windows"],"releases":["1.4.0"]}
+```
+
+- `total_installs` counts `installs` rows; `since_ms` is the earliest `first_seen_at` or
+  `null`. With a filter, these two and `new_prior` use the latest `platform`/`release` columns
+  on `installs`; everything else uses `install_days`.
+- Active installs are distinct installs with an `install_days` row in the window. `new` counts
+  those whose `first_seen_at >= start`; returning is active − new.
+- `new_prior` counts installs first seen in the preceding N-day window (`null` when `since_ms`
+  is after that window's start, so history is incomplete).
+- `active_today`/`new_today` use the same rules for today only.
+- `active_30d`/`returning_30d_pct` always cover 30 days, whatever `range` is;
+  `returning_30d_pct` is `null` when `active_30d` is 0.
+- `daily` has exactly N zero-filled days, oldest first. On each day, `new` installs have
+  `DayOf(first_seen_at) == day`; the rest are `returning`.
+- `by_platform`/`by_release` count distinct active installs in the window per value, sorted
+  descending. Releases keep the top 5 and sum the rest under `"other"`. An install that changed
+  release in the window counts under each release.
+- `platforms`/`releases` are the distinct values in the window ignoring filters, for dropdowns.
+
+#### GET /api/v1/games/{g}/audience/performance?range=&platform=&release=&group_by=
+
+`group_by` is `platform` (default), `release`, `gpu` or `os_version`; anything else returns
+`400 {"error":"unsupported_group_by","message":"group_by must be platform, release, gpu or os_version"}`.
+
+```json
+{"range":"30d","group_by":"platform",
+ "kpis":{"installs_reporting":0,"median_fps":null,"slow_end_fps":null,"pct_under_30":null},
+ "groups":[{"key":"windows","installs":0,"median_fps":null,"slow_end_fps":null,
+            "runs":0,"crashes":0,"crash_rate_pct":null}],
+ "platforms":[],"releases":[]}
+```
+
+- Frame-rate samples are `samples` rows for `client.frame_rate.p50` and `.p95` (both FPS; p95
+  is the slow end) with `value > 0` and `ts` in the window, joined to client `runs` for
+  `install_id`, `platform` and `app_version` (release). Each install's p50/p95 is first reduced
+  to the median of its samples; group values are the median of those per-install medians
+  (`round2`).
+- `installs_reporting` is the number of distinct installs with frame-rate samples. `median_fps`
+  and `slow_end_fps` use per-install p50 and p95 medians. `pct_under_30` is the share of
+  installs with a p95 median whose per-install p95 median is under 30 (`null` when there are none).
+- `groups[].installs` counts installs with frame-rate samples in that group, sorted descending.
+  Client `runs` started in the window give `runs`, `crashes` (`end_reason = 'crashed'`) and
+  `crash_rate_pct` (`null` when `runs` is 0).
+- With `group_by=gpu` or `group_by=os_version`, both the frame-rate and crash-rate queries
+  left-join `client_devices` on the install and group on `json_extract(payload, '$.gpu_name')` or
+  `json_extract(payload, '$.os_version')` from the install's latest hardware snapshot; a missing
+  or empty value is grouped as `"unknown"`.
+- `platforms`/`releases` come from client runs started in the window ignoring filters.
 
 ### GET /api/v1/audit?game_id=&limit=
 

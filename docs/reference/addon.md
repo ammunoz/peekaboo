@@ -1,7 +1,7 @@
 # Godot addon package
 
 The Godot addon lives in `addons/peekaboo/` and exposes the static facade
-`class_name LiveOps`. Version `0.2.0` is the first release; its change history and required
+`class_name LiveOps`. Version `0.3.0` is current (`0.2.0` was the first release); its change history and required
 service versions are in [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md).
 The API reference is [api-gdscript.md](api-gdscript.md).
 
@@ -16,7 +16,7 @@ The API reference is [api-gdscript.md](api-gdscript.md).
    has the prefix `addons/peekaboo/`, so it creates `addons/peekaboo/`:
 
    ```sh
-   unzip peekaboo-addon-0.2.0.zip -d /path/to/game
+   unzip peekaboo-addon-0.3.0.zip -d /path/to/game
    ```
 
 3. Import once so Godot rebuilds the global class cache, especially for headless runs:
@@ -46,7 +46,7 @@ into the output directory (creating `addons/peekaboo/`) and prints one JSON obje
 
 ```sh
 scripts/fetch-addon.sh --channel latest --out /path/to/game
-# {"version":"0.2.0","commit":"<40-hex>","sha256":"<64-hex>"}
+# {"version":"0.3.0","commit":"<40-hex>","sha256":"<64-hex>"}
 ```
 
 `--channel` accepts `latest`, `X.Y`, `X.Y.Z` or `edge`. `--repo OWNER/REPO` overrides

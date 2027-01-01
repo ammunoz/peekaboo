@@ -6,7 +6,7 @@ Peekaboo has three independently versioned parts that must keep talking to each 
 |---|---|---|---|
 | Service + admin UI | binary build, database `user_version` | `/opt/peekaboo/bin/peekaboo` (UI embedded in the binary) | replacing the binary and restarting |
 | Game agent protocol | WebSocket subprotocol `peekaboo.v1`, auth transcript `peekaboo-auth-v1` | service and `addons/peekaboo/core/` | changing both sides together only for a new subprotocol |
-| Addon | `addon_version` `0.2.0` (`addons/peekaboo/plugin.cfg`) | copied into each game repository | extracting the release zip (or copying `addons/peekaboo/`) and redeploying the game; see [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) |
+| Addon | `addon_version` `0.3.0` (`addons/peekaboo/plugin.cfg`) | copied into each game repository | extracting the release zip (or copying `addons/peekaboo/`) and redeploying the game; see [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) |
 | Manifest | `manifest_version: 1` | `peekaboo.json` in each game repository | `peekaboo manifest add` or the server's `declarations` message |
 
 The root helper `peekaboo-ctl` is a separate root-privileged binary and adapter format (see
@@ -37,7 +37,9 @@ reinterpret each other's frames.
 - A newer service accepts an older addon that omits newer optional fields (for example
   `hello.handlers` is treated as "no handlers", so commands are offered only after the addon can
   report them; `hello.addon.commit` is optional and older services ignore it, leaving
-  `addon_commit` empty). Unknown non-fatal message types are ignored.
+  `addon_commit` empty). Unknown non-fatal message types are ignored. The addon `0.3.0`
+  `device_snapshot` diagnostic is rejected per record by older services (the client drops it), so
+  upgrade the service before the addon.
 - A manifest from an older addon is validated against the same rules. A manifest that uses a
   newer manifest schema version is rejected (`invalid_declaration` / `manifest_version`).
 
@@ -225,12 +227,16 @@ stays as it is. If only adapters changed, re-running the installer regenerates t
 
 ### 3.3 Addon in a game
 
-The addon is vendored into each game repository, not loaded from Peekaboo. Version `0.2.0` is the
-first release; read [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) for
-breaking changes and the service version each addon version needs. In the game repo:
+The addon is vendored into each game repository, not loaded from Peekaboo. Version `0.3.0` is
+current (`0.2.0` was the first release); read
+[addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) for breaking changes and the
+service version each addon version needs. **Upgrade the Peekaboo service before deploying addon
+`0.3.0`.** Its `device_snapshot` diagnostic is unknown to older services, which reject it per
+record; the rest of telemetry keeps working, but hardware details and GPU/OS grouping stay empty
+until the service is upgraded. In the game repo:
 
 1. Download `peekaboo-addon-<version>.zip` from the matching Peekaboo release and extract it into
-   the project root (`unzip peekaboo-addon-0.2.0.zip -d .`), or run
+   the project root (`unzip peekaboo-addon-0.3.0.zip -d .`), or run
    `scripts/fetch-addon.sh --channel latest --out .`; both create `addons/peekaboo/`. Replace the
    whole folder (do not merge old and new files by hand). Contributors working from a checkout
    can copy `addons/peekaboo/` instead. See [reference/addon.md](../reference/addon.md).

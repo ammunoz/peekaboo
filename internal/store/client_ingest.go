@@ -328,6 +328,12 @@ func (s *Store) DeleteInstall(ctx context.Context, gameID, installID string, per
 				[]any{gameID, installID}},
 			{`DELETE FROM feedback_prompts WHERE game_id = ? AND install_id = ?`,
 				[]any{gameID, installID}},
+			{`DELETE FROM install_days WHERE game_id = ? AND install_id = ?`,
+				[]any{gameID, installID}},
+			{`DELETE FROM installs WHERE game_id = ? AND install_id = ?`,
+				[]any{gameID, installID}},
+			{`DELETE FROM client_devices WHERE game_id = ? AND install_id = ?`,
+				[]any{gameID, installID}},
 		}
 		if persistent {
 			stmts = append(stmts,

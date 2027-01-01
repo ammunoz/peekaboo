@@ -519,6 +519,78 @@ func TestDedupeAndStorage(t *testing.T) {
 	}
 }
 
+func TestInstallAudienceFromDiagnosticsOnly(t *testing.T) {
+	e := newEnv(t, Config{})
+	e.registerFeedbackForm(testFeedbackForm(1))
+	installA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	installB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	installC := "cccccccccccccccccccccccccccccccc"
+	withInstall := func(install string) func(*map[string]any) {
+		return func(r *map[string]any) {
+			c := (*r)["context"].(map[string]any)
+			c["install_id"] = install
+		}
+	}
+	recs := []map[string]any{
+		e.record("run_start", map[string]any{}, withInstall(installA)),
+		e.record("frame_rate", map[string]any{
+			"scene": "game", "window_s": 10.0, "frames": 600, "fps_p50": 60.0, "fps_p95": 55.5, "worst_frame_ms": 33.0,
+		}, withInstall(installA)),
+		e.record("load_time", map[string]any{"stage": "boot", "ms": 120}, withInstall(installA)),
+	}
+	body := e.batch(recs...)
+	if w := e.post(body, nil); w.Code != http.StatusAccepted {
+		t.Fatalf("diagnostics ingest = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM installs WHERE game_id='minimal-game' AND install_id=?`, installA); n != 1 {
+		t.Fatalf("installs A = %d, want 1", n)
+	}
+	if n := e.count(`SELECT count(*) FROM install_days WHERE game_id='minimal-game' AND install_id=?`, installA); n != 1 {
+		t.Fatalf("install_days A = %d, want 1", n)
+	}
+	// Retry changes nothing.
+	if w := e.post(body, nil); w.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM installs WHERE game_id='minimal-game' AND install_id=?`, installA); n != 1 {
+		t.Fatalf("installs A after retry = %d, want 1", n)
+	}
+	if n := e.count(`SELECT count(*) FROM install_days WHERE game_id='minimal-game' AND install_id=?`, installA); n != 1 {
+		t.Fatalf("install_days A after retry = %d, want 1", n)
+	}
+
+	// Analytics-only and feedback records never create installs.
+	other := []map[string]any{
+		e.record("screen_view", map[string]any{"screen": "menu"}, withInstall(installB)),
+		e.record("feedback.submitted", map[string]any{
+			"form": "post_match", "version": 1, "answers": map[string]any{"fun": 4},
+		}, withInstall(installC)),
+	}
+	if w := e.post(e.batch(other...), nil); w.Code != http.StatusAccepted {
+		t.Fatalf("other ingest = %d %s", w.Code, w.Body.String())
+	}
+	for _, install := range []string{installB, installC} {
+		if n := e.count(`SELECT count(*) FROM installs WHERE game_id='minimal-game' AND install_id=?`, install); n != 0 {
+			t.Fatalf("install %s created by non-diagnostics record", install)
+		}
+		if n := e.count(`SELECT count(*) FROM install_days WHERE game_id='minimal-game' AND install_id=?`, install); n != 0 {
+			t.Fatalf("install_days %s created by non-diagnostics record", install)
+		}
+	}
+
+	// Forget this device removes both tables.
+	delBody := []byte(fmt.Sprintf(`{"schema":1,"op":"delete_install","game_id":"minimal-game","install_id":"%s"}`, installA))
+	if w := e.post(delBody, nil); w.Code != http.StatusAccepted {
+		t.Fatalf("delete install = %d %s", w.Code, w.Body.String())
+	}
+	if n := e.count(`SELECT count(*) FROM installs WHERE install_id=?`, installA); n != 0 {
+		t.Fatalf("installs A after delete = %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM install_days WHERE install_id=?`, installA); n != 0 {
+		t.Fatalf("install_days A after delete = %d", n)
+	}
+}
+
 func TestDeletion(t *testing.T) {
 	e := newEnv(t, Config{})
 	ctx := context.Background()
@@ -1383,5 +1455,162 @@ func TestRateLimitAndClientIPKey(t *testing.T) {
 	}
 	if n := e4.srv.limiter.ll.Len(); n > 5 {
 		t.Fatalf("limiter map grew to %d, want <= 5", n)
+	}
+}
+
+func TestDeviceSnapshotValidation(t *testing.T) {
+	e := newEnv(t, Config{PerIPBurst: 1000, PerIPRate: 1000, PerInstallBurst: 1000, PerInstallRate: 1000})
+	check := func(name string, data map[string]any, wantCode string) {
+		t.Helper()
+		w := e.post(e.batch(e.record("device_snapshot", data)), nil)
+		if wantCode == "" {
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("%s: accepted = %d %s", name, w.Code, w.Body.String())
+			}
+			return
+		}
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: rejected status = %d %s", name, w.Code, w.Body.String())
+		}
+		out := decodeBody(t, w)
+		rej, _ := out["rejected"].([]any)
+		if len(rej) != 1 || rej[0].(map[string]any)["code"] != wantCode {
+			t.Fatalf("%s: rejected = %v, want %s", name, out["rejected"], wantCode)
+		}
+	}
+
+	// Empty object and all fields present are accepted.
+	check("empty", map[string]any{}, "")
+	check("all fields", map[string]any{
+		"os_version": "Linux 6.1", "device_model": "Desktop", "cpu_name": "Example CPU",
+		"gpu_name": "Example GPU", "gpu_vendor": "Example Vendor", "graphics_api_version": "1.3.280",
+		"ram_bucket": "16-32GB", "gpu_type": "discrete", "graphics_api": "vulkan",
+		"renderer": "forward_plus", "vsync": "enabled", "cpu_cores": 8,
+		"screen_w": 1920, "screen_h": 1080, "window_w": 1280, "window_h": 720,
+		"screen_dpi": 96, "refresh_hz": 60, "screen_scale": 1.0,
+	}, "")
+
+	// Unknown key is rejected.
+	check("unknown field", map[string]any{"bogus": "x"}, "unknown_field")
+
+	// Strings: <= 256 bytes.
+	for _, key := range []string{
+		"os_version", "device_model", "cpu_name", "gpu_name", "gpu_vendor", "graphics_api_version",
+	} {
+		check(key+" good", map[string]any{key: "x"}, "")
+		check(key+" long", map[string]any{key: strings.Repeat("x", MaxStringBytes+1)}, "string_too_long")
+		check(key+" wrong type", map[string]any{key: 1}, "bad_type")
+	}
+
+	// Enums.
+	enums := map[string][]string{
+		"ram_bucket":   {"<4GB", "4-8GB", "8-16GB", "16-32GB", "32GB+"},
+		"gpu_type":     {"integrated", "discrete", "virtual", "cpu", "other"},
+		"graphics_api": {"vulkan", "d3d12", "metal", "opengl3", "other"},
+		"renderer":     {"forward_plus", "mobile", "gl_compatibility"},
+		"vsync":        {"disabled", "enabled", "adaptive", "mailbox"},
+	}
+	for key, values := range enums {
+		for _, v := range values {
+			check(key+" "+v, map[string]any{key: v}, "")
+		}
+		check(key+" invalid", map[string]any{key: "bogus"}, "bad_type")
+		check(key+" wrong type", map[string]any{key: 1}, "bad_type")
+	}
+
+	// Integers with bounds.
+	ints := []struct {
+		key      string
+		min, max int64
+	}{
+		{"cpu_cores", 1, 1024},
+		{"screen_w", 1, 65536},
+		{"screen_h", 1, 65536},
+		{"window_w", 1, 65536},
+		{"window_h", 1, 65536},
+		{"screen_dpi", 1, 10000},
+		{"refresh_hz", 1, 10000},
+	}
+	for _, tc := range ints {
+		check(tc.key+" min", map[string]any{tc.key: tc.min}, "")
+		check(tc.key+" max", map[string]any{tc.key: tc.max}, "")
+		check(tc.key+" too low", map[string]any{tc.key: tc.min - 1}, "bad_type")
+		check(tc.key+" too high", map[string]any{tc.key: tc.max + 1}, "bad_type")
+		check(tc.key+" wrong type", map[string]any{tc.key: "1"}, "bad_type")
+	}
+
+	// Float screen_scale in (0, 10].
+	check("scale good", map[string]any{"screen_scale": 1.5}, "")
+	check("scale max", map[string]any{"screen_scale": 10.0}, "")
+	check("scale zero", map[string]any{"screen_scale": 0.0}, "bad_type")
+	check("scale negative", map[string]any{"screen_scale": -1.0}, "bad_type")
+	check("scale too high", map[string]any{"screen_scale": 10.1}, "bad_type")
+	check("scale wrong type", map[string]any{"screen_scale": "1.5"}, "bad_type")
+}
+
+func TestDeviceSnapshotStorageAndDelete(t *testing.T) {
+	e := newEnv(t, Config{})
+	ctx := context.Background()
+	install := "0123456789abcdef0123456789abcdef"
+	t0 := e.now.UnixMilli()
+
+	older := e.record("device_snapshot", map[string]any{
+		"gpu_name": "Old GPU", "os_version": "Old OS",
+	})
+	older["time"] = t0 - 2000
+	newer := e.record("device_snapshot", map[string]any{
+		"gpu_name": "New GPU", "os_version": "New OS",
+	})
+	newer["time"] = t0 - 1000
+	w := e.post(e.batch(older, newer), nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("snapshots = %d %s", w.Code, w.Body.String())
+	}
+
+	var recordID, payload string
+	var reported int64
+	if err := e.st.ReadDB().QueryRowContext(ctx, `
+		SELECT record_id, reported_at, payload FROM client_devices
+		WHERE game_id = 'minimal-game' AND install_id = ?`, install).
+		Scan(&recordID, &reported, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if recordID != newer["record_id"].(string) || reported != t0-1000 ||
+		!strings.Contains(payload, "New GPU") || !strings.Contains(payload, "New OS") {
+		t.Fatalf("stored device = record %q reported %d payload %s", recordID, reported, payload)
+	}
+
+	// An older snapshot arriving later is ignored.
+	lateOld := e.record("device_snapshot", map[string]any{"gpu_name": "Late Old GPU"})
+	lateOld["time"] = t0 - 3000
+	if w := e.post(e.batch(lateOld), nil); w.Code != http.StatusAccepted {
+		t.Fatalf("late old snapshot = %d %s", w.Code, w.Body.String())
+	}
+	if err := e.st.ReadDB().QueryRowContext(ctx, `
+		SELECT record_id, payload FROM client_devices
+		WHERE game_id = 'minimal-game' AND install_id = ?`, install).
+		Scan(&recordID, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if recordID != newer["record_id"].(string) || !strings.Contains(payload, "New GPU") {
+		t.Fatalf("after older snapshot = %q %s", recordID, payload)
+	}
+
+	// No events row is written for the snapshot.
+	var n int
+	if err := e.st.ReadDB().QueryRowContext(ctx, `
+		SELECT count(*) FROM events WHERE game_id = 'minimal-game' AND name = 'client.device_snapshot'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("snapshot events = %d, %v", n, err)
+	}
+
+	// delete_install removes the device row.
+	delBody := []byte(fmt.Sprintf(`{"schema":1,"op":"delete_install","game_id":"minimal-game","install_id":"%s"}`, install))
+	w = e.post(delBody, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("delete install = %d %s", w.Code, w.Body.String())
+	}
+	if err := e.st.ReadDB().QueryRowContext(ctx, `
+		SELECT count(*) FROM client_devices WHERE game_id = 'minimal-game' AND install_id = ?`, install).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("client_devices after delete = %d, %v", n, err)
 	}
 }

@@ -78,6 +78,7 @@ path = "$DB"
 
 [retention]
 raw_days = 90
+install_inactive_days = 0
 
 [backup]
 dir = "$TMP/backups"

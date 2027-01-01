@@ -282,6 +282,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/games/{g}/alert-rules/{rule_id}", s.handleAlertRuleUpdate)
 	s.mux.HandleFunc("GET /api/v1/games/{g}/releases", s.handleReleases)
 	s.mux.HandleFunc("GET /api/v1/games/{g}/releases/compare", s.handleReleaseCompare)
+	s.mux.HandleFunc("GET /api/v1/games/{g}/audience/installs", s.handleAudienceInstalls)
+	s.mux.HandleFunc("GET /api/v1/games/{g}/audience/performance", s.handleAudiencePerformance)
 	s.mux.HandleFunc("GET /api/v1/audit", s.handleAudit)
 	s.mux.HandleFunc("GET /api/v1/stream", s.handleStream)
 	// Unknown /api paths and method mismatches fall through to ServeMux's

@@ -38,7 +38,7 @@ var (
 	diagnosticTypes = map[string]bool{
 		"run_start": true, "run_end": true, "error": true, "unclean_exit": true,
 		"frame_rate": true, "load_time": true, "connection_failed": true,
-		"disconnect": true, "device_info": true,
+		"disconnect": true, "device_info": true, "device_snapshot": true,
 	}
 )
 
@@ -404,6 +404,28 @@ func reqInt(obj map[string]json.RawMessage, key string) (int64, string) {
 	return i, ""
 }
 
+func optInt(obj map[string]json.RawMessage, key string) (int64, bool, string) {
+	if _, ok := obj[key]; !ok {
+		return 0, false, ""
+	}
+	n, code := reqInt(obj, key)
+	if code != "" {
+		return 0, false, code
+	}
+	return n, true, ""
+}
+
+func optFloat(obj map[string]json.RawMessage, key string) (float64, bool, string) {
+	if _, ok := obj[key]; !ok {
+		return 0, false, ""
+	}
+	f, code := reqFloat(obj, key)
+	if code != "" {
+		return 0, false, code
+	}
+	return f, true, ""
+}
+
 func reqFloat(obj map[string]json.RawMessage, key string) (float64, string) {
 	raw, ok := obj[key]
 	if !ok {
@@ -762,6 +784,66 @@ func validateDiagnosticData(typ string, obj map[string]json.RawMessage) string {
 		}
 		_, code := reqString(obj, "os_family", MaxStringBytes)
 		return code
+	case "device_snapshot":
+		keys := []string{
+			"os_version", "device_model", "cpu_name", "gpu_name", "gpu_vendor",
+			"graphics_api_version", "ram_bucket", "gpu_type", "graphics_api",
+			"renderer", "vsync", "cpu_cores", "screen_w", "screen_h",
+			"window_w", "window_h", "screen_dpi", "refresh_hz", "screen_scale",
+		}
+		if code := validateExact(obj, nil, keys); code != "" {
+			return code
+		}
+		for _, key := range []string{
+			"os_version", "device_model", "cpu_name", "gpu_name", "gpu_vendor",
+			"graphics_api_version",
+		} {
+			if _, _, code := optString(obj, key, MaxStringBytes); code != "" {
+				return code
+			}
+		}
+		enums := map[string][]string{
+			"ram_bucket":   {"<4GB", "4-8GB", "8-16GB", "16-32GB", "32GB+"},
+			"gpu_type":     {"integrated", "discrete", "virtual", "cpu", "other"},
+			"graphics_api": {"vulkan", "d3d12", "metal", "opengl3", "other"},
+			"renderer":     {"forward_plus", "mobile", "gl_compatibility"},
+			"vsync":        {"disabled", "enabled", "adaptive", "mailbox"},
+		}
+		for key, allowed := range enums {
+			s, present, code := optString(obj, key, MaxStringBytes)
+			if code != "" {
+				return code
+			}
+			if present && !contains(allowed, s) {
+				return "bad_type"
+			}
+		}
+		ranges := map[string][2]int64{
+			"cpu_cores":  {1, 1024},
+			"screen_w":   {1, 65536},
+			"screen_h":   {1, 65536},
+			"window_w":   {1, 65536},
+			"window_h":   {1, 65536},
+			"screen_dpi": {1, 10000},
+			"refresh_hz": {1, 10000},
+		}
+		for key, bounds := range ranges {
+			n, present, code := optInt(obj, key)
+			if code != "" {
+				return code
+			}
+			if present && (n < bounds[0] || n > bounds[1]) {
+				return "bad_type"
+			}
+		}
+		scale, present, code := optFloat(obj, "screen_scale")
+		if code != "" {
+			return code
+		}
+		if present && (scale <= 0 || scale > 10) {
+			return "bad_type"
+		}
+		return ""
 	}
 	return "unknown_type"
 }

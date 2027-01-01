@@ -122,4 +122,4 @@ docs/                this documentation
 - Dev loopback ports: admin `127.0.0.1:8787`, agent `ws://127.0.0.1:8788/v1/server`, ingest
   `127.0.0.1:8789`. Production uses the same loopback addresses behind Tailscale Serve and Caddy.
 - Godot support: **tested on 4.5+**; 4.2 is best-effort and untested; Godot 3 is unsupported.
-- Protocol `peekaboo.v1`, manifest version `1`, addon version `0.2.0` (see [guides/upgrade.md](guides/upgrade.md) and [addons/peekaboo/CHANGELOG.md](../addons/peekaboo/CHANGELOG.md)).
+- Protocol `peekaboo.v1`, manifest version `1`, addon version `0.3.0` (see [guides/upgrade.md](guides/upgrade.md) and [addons/peekaboo/CHANGELOG.md](../addons/peekaboo/CHANGELOG.md)).

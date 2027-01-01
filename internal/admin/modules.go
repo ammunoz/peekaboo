@@ -95,8 +95,8 @@ func screensFor(role string, caps []string, hasOps bool) []string {
 	if has("feedback") {
 		screens = append(screens, "feedback")
 	}
-	// Alerts and releases are core screens, always available.
-	screens = append(screens, "alerts", "releases")
+	// Audience, alerts and releases are core screens, always available.
+	screens = append(screens, "audience", "alerts", "releases")
 	if config.RoleRank(role) >= config.RoleRank(config.RoleOperator) {
 		if hasOps {
 			screens = append(screens, "operations")

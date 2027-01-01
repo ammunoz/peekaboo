@@ -61,6 +61,9 @@ type DB struct {
 type Retention struct {
 	RawDays      int `toml:"raw_days"`
 	FeedbackDays int `toml:"feedback_days"`
+	// InstallDays removes installs with no diagnostics activity for this many
+	// days; 0 keeps them until "Forget this device".
+	InstallDays int `toml:"install_inactive_days"`
 }
 
 // Backup holds backup settings.
@@ -240,6 +243,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Retention.FeedbackDays < 1 {
 		return fmt.Errorf("config: retention.feedback_days must be at least 1")
+	}
+	if c.Retention.InstallDays < 0 {
+		return fmt.Errorf("config: retention.install_inactive_days must not be negative")
 	}
 	if c.Backup.KeepDaily < 1 {
 		return fmt.Errorf("config: backup.keep_daily must be at least 1")

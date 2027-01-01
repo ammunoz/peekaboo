@@ -639,7 +639,7 @@ func TestNavHidingWithoutCapabilities(t *testing.T) {
 		t.Fatalf("plain capabilities = %v, want empty", plain["capabilities"])
 	}
 	screens := fmt.Sprint(plain["screens"])
-	if screens != "[overview crashes explore alerts releases]" {
+	if screens != "[overview crashes explore audience alerts releases]" {
 		t.Fatalf("plain viewer screens = %s", screens)
 	}
 	minimal := byID[gameA]

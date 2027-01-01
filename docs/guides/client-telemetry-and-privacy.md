@@ -18,10 +18,18 @@ Every record carries `record_id` (random 32 hex), `type`, `time` (Unix ms),
 `game_id`, `server_id`, a `context` object (`game_version`, `platform`,
 `app_run_id`, `install_id`, nullable `room_id`/`match_id`/`round`) and a
 `data` object. `app_run_id` and `install_id` are random 32-hex identifiers.
-No IP address, Referer, User-Agent or device hardware identifier is stored or
-logged by Peekaboo. Reserved PII keys (`name`, `player_name`, `display_name`,
-`username`, `code`, `lobby_code`, `room_code`, `ip`, `ip_address`, `address`,
-`token`, `session_token`, `email`) are rejected anywhere in `data`.
+No IP address, Referer, User-Agent or unique device ID is stored or logged by
+Peekaboo. A game with diagnostics enabled may also send an optional
+`device_snapshot` with hardware details (OS version, device model, CPU name and
+core count, GPU name/vendor/type, graphics API and version, renderer, VSync
+mode, an approximate RAM bucket, screen/window size, DPI, refresh rate and
+scale). These details can make a device more recognisable even though they are
+not a unique device ID, and no unique device ID or IP address is collected.
+Games must update their own privacy notices and store disclosures to cover
+these details if they send them. Reserved PII keys (`name`, `player_name`,
+`display_name`, `username`, `code`, `lobby_code`, `room_code`, `ip`,
+`ip_address`, `address`, `token`, `session_token`, `email`) are rejected anywhere
+in `data`.
 
 ### Diagnostics (default `opt_out`, on until the player opts out)
 
@@ -36,6 +44,7 @@ logged by Peekaboo. Reserved PII keys (`name`, `player_name`, `display_name`,
 | `connection_failed` | `stage, reason, elapsed_ms, attempt` |
 | `disconnect` | `reason, initiated_by` |
 | `device_info` | `device_type, os_family` (stored once per install) |
+| `device_snapshot` | optional hardware details: `os_version, device_model, cpu_name, cpu_cores, ram_bucket, gpu_name, gpu_vendor, gpu_type, graphics_api, graphics_api_version, renderer, vsync, screen_w, screen_h, screen_dpi, screen_scale, refresh_hz, window_w, window_h` (latest stored per install) |
 
 Diagnostics are core: they are accepted even when the manifest has no `client`
 section. Error capture uses Godot's `Logger` (`OS.add_logger`, 4.5+) with a
@@ -191,8 +200,8 @@ unknown top-level fields, an unsupported schema, or an unknown game returns
 `{"schema":1,"op":"delete_install","game_id","install_id"}` with its own retry
 and backoff. The server returns `202` (idempotent) and:
 
-- deletes that install's `events`, `samples`, `error_events` and `runs` and
-  recalculates client error-group counts approximately;
+- deletes that install's `events`, `samples`, `error_events`, `runs`, `install_days`,
+  `installs` and `client_devices` rows and recalculates client error-group counts approximately;
 - deletes that install's feedback responses and prompts (leaving deletion tombstones so a queued
   retry cannot restore them). **Anonymous feedback rows carry no install id and cannot be found by
   "Forget this device"**;
@@ -237,6 +246,10 @@ How records are stored:
   becomes `client.load_time.<stage>`. Samples dedupe on
   `(game_id, record_id, metric)`.
 - `device_info` is stored once per install as the event `client.device_info`.
+- `device_snapshot` is stored in `client_devices`, one row per `(game_id, install_id)` with
+  `record_id`, `reported_at` and the `data` JSON as `payload`; it does not write an `events`
+  row. A snapshot with the same or a newer record time replaces the stored row, and an older
+  snapshot is ignored. Missing `gpu_name` or `os_version` is grouped as `"unknown"`.
 - `feedback.submitted` and `feedback.shown` go to the dedicated feedback tables (`feedback_forms`
   registry, `feedback_responses`, `feedback_answers`, `feedback_prompts`, `feedback_deleted`), not
   the `events` table. Comment text is stored only in `feedback_answers` — never in `events`,
@@ -245,6 +258,22 @@ How records are stored:
   then a declared client claim, else empty. Client `player_ref` is never trusted: it is linked only
   for `persistent` games when `install_id` is a known player. Feedback is idempotent on
   `(game_id, record_id)`; deleted rows are tombstoned so retries cannot restore them.
+- Diagnostics-class records (`run_start`, `run_end`, `error`, `unclean_exit`, `frame_rate`,
+  `load_time`, `connection_failed`, `disconnect`, `device_info`, `device_snapshot`) also update
+  two install-activity tables: `installs` holds one row per `(game_id, install_id)` with
+  first/last seen time and the latest platform and game release, and `install_days` holds one
+  row per install per UTC day with that day's first/last activity time and latest
+  platform/release. Analytics and feedback records never count an install.
+- Install rows and `client_devices` snapshots are kept until "Forget this device". An optional
+  `[retention].install_inactive_days` setting (default 0, keep forever) removes installs with no
+  diagnostics activity for that many days, their `install_days` rows and their
+  `client_devices` row. Day rows older than `max(raw_days, 120)` days are pruned. Rows deleted
+  from the live database remain in existing database backups until those backups are rotated
+  out by `[backup].keep_daily`.
+  Upgrading backfills these tables only from raw data that has not been purged, so an install seen
+  only before the upgrade's retention window counts as new the next time it reports. As with runs
+  and events, a queued diagnostics record retried after "Forget this device" can recreate an
+  install row.
 - Feedback is kept for `[retention].feedback_days` (default 365 days, minimum 1), independently of
   `raw_days`; after that, responses, prompts and their comments (including unreviewed comments) are
   removed. Registered form definitions stay as registry history.

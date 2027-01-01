@@ -36,7 +36,8 @@ func TestFreshDBMigrates(t *testing.T) {
 		"players", "error_groups", "error_events", "commands", "ops_jobs",
 		"audit_log", "alert_rules", "alerts", "agg_hist", "agg_count", "agg_dirty",
 		"agg_rollup", "feedback_forms", "feedback_responses", "feedback_answers",
-		"feedback_prompts", "feedback_deleted",
+		"feedback_prompts", "feedback_deleted", "installs", "install_days",
+		"client_devices",
 	}
 	for _, tbl := range tables {
 		var name string

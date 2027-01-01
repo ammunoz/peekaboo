@@ -443,6 +443,30 @@ func TestSeederSeedsClientRunsOnlyWhenClientServerExists(t *testing.T) {
 	if n := countInt(t, st, "SELECT count(*) FROM runs WHERE game_id = ? AND server_id = 'client' AND kind = 'client'", m.GameID); n == 0 {
 		t.Errorf("client runs = 0, want seeded client runs when client server exists")
 	}
+	if n := countInt(t, st, "SELECT count(*) FROM installs WHERE game_id = ?", m.GameID); n < 10 {
+		t.Errorf("installs = %d, want >= 10 seeded installs", n)
+	}
+	if n := countInt(t, st, "SELECT count(*) FROM install_days WHERE game_id = ?", m.GameID); n == 0 {
+		t.Errorf("install_days = 0, want seeded install days")
+	}
+	if n := countInt(t, st, "SELECT count(DISTINCT platform) FROM installs WHERE game_id = ?", m.GameID); n < 2 {
+		t.Errorf("install platforms = %d, want >= 2", n)
+	}
+	if n := countInt(t, st, "SELECT count(DISTINCT release) FROM install_days WHERE game_id = ?", m.GameID); n < 2 {
+		t.Errorf("install-day releases = %d, want >= 2", n)
+	}
+	if n := countInt(t, st, `SELECT count(*) FROM samples
+		WHERE game_id = ? AND server_id = 'client' AND metric IN ('client.frame_rate.p50', 'client.frame_rate.p95')`, m.GameID); n == 0 {
+		t.Errorf("client frame-rate samples = 0, want seeded samples")
+	}
+	if n := countInt(t, st, `SELECT count(*) FROM samples
+		WHERE game_id = ? AND server_id = 'client' AND metric = 'client.frame_rate.p95' AND value < 30`, m.GameID); n == 0 {
+		t.Errorf("no slow-end samples under 30 FPS")
+	}
+	if n := countInt(t, st, `SELECT count(*) FROM runs
+		WHERE game_id = ? AND server_id = 'client' AND kind = 'client' AND started_at < ?`, m.GameID, fixedNow.Add(-30*24*time.Hour).UnixMilli()); n == 0 {
+		t.Errorf("client runs older than 30 days = 0, want ~60 days of install history")
+	}
 	var n int64
 	if err := st.ReadDB().QueryRowContext(ctx, "SELECT COALESCE(MAX(ended_at), 0) FROM runs WHERE game_id = ?", m.GameID).Scan(&n); err != nil || n > fixedNow.UnixMilli() {
 		t.Errorf("client run end = %d, err=%v, want <= now", n, err)

@@ -573,7 +573,11 @@ the alert fire only when the server has been `down` for 30 s.
 
 - **Retention:** raw events, samples, rounds and other raw tables are kept for
   `[retention] raw_days` (default 90 days). Events older than 7 days are
-  rejected at ingest. Aggregates, error groups (with their last sample),
+  rejected at ingest. Installs and their daily activity rows are kept until
+  "Forget this device"; set `[retention] install_inactive_days` to a positive
+  number of days to remove installs with no diagnostics activity for that long
+  (`0`, the default, keeps them forever). Their day rows older than
+  `max(raw_days, 120)` days are pruned. Aggregates, error groups (with their last sample),
   audit log and manifests are kept forever; commands/jobs for 1 year.
 - **Daily backups:** `peekaboo-backup.timer` runs `peekaboo-backup.service`
   daily (with `Persistent=true`) as user `peekaboo`:

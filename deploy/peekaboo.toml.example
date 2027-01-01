@@ -29,6 +29,9 @@ path = "/var/lib/peekaboo/peekaboo.db"
 raw_days = 90
 # Player feedback responses and prompts are kept this many days.
 feedback_days = 365
+# Installs are kept until "Forget this device"; set this to remove installs
+# with no diagnostics activity for this many days (0 keeps them forever).
+install_inactive_days = 0
 
 [backup]
 dir = "/var/backups/peekaboo"

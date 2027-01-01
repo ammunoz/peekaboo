@@ -15,7 +15,7 @@ peekaboo 0.2.0
 With `--json` it prints one JSON object:
 
 ```json
-{"version":"0.2.0","commit":"abc123def456","database_version":7}
+{"version":"0.2.0","commit":"abc123def456","database_version":8}
 ```
 
 | Field | Meaning |

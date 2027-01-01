@@ -92,8 +92,9 @@ for investigation.
 
 Backed up (in the SQLite database): all games, servers and their key material, manifests and
 activity rules, events, samples, runs, matches/rounds/player scores, players, departures, error
-groups/events, commands, ops jobs, alert rules/alerts/transitions, player feedback (forms,
-responses, answers, prompts and deletion tombstones), audit log, aggregates and rollup state.
+groups/events, commands, ops jobs, alert rules/alerts/transitions, installs and install-day
+activity, latest device snapshots (`client_devices`), player feedback (forms, responses, answers,
+prompts and deletion tombstones), audit log, aggregates and rollup state.
 
 Not backed up by this command:
 
@@ -180,6 +181,12 @@ The database keeps raw data for `[retention].raw_days` (default 90 days) and agg
 groups/audit/manifests indefinitely; `backup.keep_daily` only controls the number of local backup
 archives and defaults to 14. Adjust `keep_daily` in `/etc/peekaboo/peekaboo.toml` according to disk
 space and how far back you need to restore.
+
+Install rows (`installs`) and daily install activity (`install_days`) are kept until "Forget this
+device". Setting `[retention].install_inactive_days` to a positive number removes installs with no
+diagnostics activity for that many days and all their day rows; 0 (the default) keeps them. Day
+rows older than `max(raw_days, 120)` days are pruned. Deleted installs remain in existing backup
+archives until those archives are rotated out.
 
 Player feedback is kept separately for `[retention].feedback_days` (default 365 days, minimum 1;
 an explicit 0 becomes the default). It covers five tables:

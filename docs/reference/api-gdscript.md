@@ -1,4 +1,4 @@
-# `LiveOps` GDScript API (addon `0.2.0`)
+# `LiveOps` GDScript API (addon `0.3.0`)
 
 The addon lives in `addons/peekaboo/` and exposes one static facade, `class_name LiveOps`,
 defined in `addons/peekaboo/live_ops.gd`. Install it by extracting the release zip into the game
@@ -130,13 +130,15 @@ player-hosted games, which have no game server). Same one-node rule and return v
 | `storage_dir` | String | `user://peekaboo/<game_id>` | Where `consent.json`, `queue.json`, `install.json`, `session.json`, `delete.pending` live. |
 | `transport_hook` | Object | built-in HTTP transport | Test seam: an object with `deliver(url, body, callback)`. Not for production use. |
 | `clock` | Callable | system clock | Test seam returning Unix ms. |
+| `device_snapshot_hook` | Callable | built-in device collector | Test seam returning a raw hardware `Dictionary` (same keys as `device_snapshot`); empty/invalid values are still omitted. Not for production use. |
 
 The client is `configured` when `endpoint` is non-empty, the manifest loaded, and `game_id` is
 non-empty. When unconfigured the node stays inert (`state == "unconfigured"`), writes nothing and
 sends nothing. When configured, `setup()` loads or creates a random 32-hex `install_id`, starts a
 new `app_run_id`, detects an unclean previous exit from `session.json`, loads the queue and
 consent file, installs the error sink if diagnostics are enabled, queues `run_start`, records
-`device_info` once per install, and sets `state = "ready"`.
+`device_info` once per install, queues `device_snapshot` once per app run, and sets
+`state = "ready"`.
 
 ### `node() -> Node`
 
@@ -175,7 +177,7 @@ Keys on the **server** node:
 | `url` | String | configured agent URL |
 | `endpoint` | String | `""` |
 | `game_id`, `server_id` | String | configured ids |
-| `addon_version` | String | `"0.2.0"` |
+| `addon_version` | String | `"0.3.0"` |
 | `addon_commit` | String | addon build commit from `core/build_info.gd`; `"dev"` in a working copy or tree archive, hex in a release zip. Sent as optional `hello.addon.commit` |
 | `schema_hash` | String | manifest hash received in `declarations_ok` (empty until ready) |
 | `capabilities` | Dictionary | negotiated wire capabilities `{name: version}` from `hello_ok` (for example `{"core":1,"events":1,"rooms":1,"rooms":…}`) |
@@ -203,7 +205,7 @@ Keys on the **client** node:
 | `url` | String | `""` |
 | `endpoint` | String | configured ingest endpoint |
 | `game_id`, `server_id` | String | game id; server id default `"client"` (changed by `set_server_id`) |
-| `addon_version` | String | `"0.2.0"` |
+| `addon_version` | String | `"0.3.0"` |
 | `addon_commit` | String | addon build commit from `core/build_info.gd` (`"dev"` outside a release zip) |
 | `schema_hash` | String | `""` |
 | `capabilities` | Dictionary | `{}` |
@@ -276,7 +278,7 @@ Nothing here throws or crashes when Peekaboo is not configured; every call has a
 
 | Situation | What happens |
 |---|---|
-| No node installed | Server helpers return immediately. `start_match` still returns an id: `info.match_id` if it is a valid opaque id, else a fresh random `"m_" + hex(8)`. `register_command` returns `ERR_UNAVAILABLE`. `status()` returns `{role:"", configured:false, state:"unconfigured", addon_version:"0.2.0", addon_commit:"dev", game_id:"", server_id:"", schema_hash:"", capabilities:{}, queued:{}, dropped:{total:0}, total_dropped:0, in_flight:0, last_error:"", noops:{}, url:"", endpoint:"", handlers:[], error_filter_dropped:0, error_filter_errors:0, error_malformed:0}` (a release zip reports its commit hash instead of `"dev"`). `first_run_needed()` returns `false`. Client helpers return/do nothing. `node()` returns `null`. |
+| No node installed | Server helpers return immediately. `start_match` still returns an id: `info.match_id` if it is a valid opaque id, else a fresh random `"m_" + hex(8)`. `register_command` returns `ERR_UNAVAILABLE`. `status()` returns `{role:"", configured:false, state:"unconfigured", addon_version:"0.3.0", addon_commit:"dev", game_id:"", server_id:"", schema_hash:"", capabilities:{}, queued:{}, dropped:{total:0}, total_dropped:0, in_flight:0, last_error:"", noops:{}, url:"", endpoint:"", handlers:[], error_filter_dropped:0, error_filter_errors:0, error_malformed:0}` (a release zip reports its commit hash instead of `"dev"`). `first_run_needed()` returns `false`. Client helpers return/do nothing. `node()` returns `null`. |
 | Node installed but not `configured` | Server: state `unconfigured`; module calls see no negotiated capabilities and are counted no-ops in `status().noops` (e.g. `"rooms"`, `"gauges"`); nothing is queued or sent. `register_command` still stores handlers locally and returns `OK`/`ERR_ALREADY_EXISTS` as usual; they are reported at the next `hello`. Client: setup returns before creating consent/queue; all helpers are no-ops (`first_run_needed()` is `false`). |
 | Configured, not yet `ready` (connecting/backoff) | Server module calls are counted no-ops because `has_capability()` requires state `ready`; data is **not** buffered from before readiness except what was explicitly queued after ready. Call `install_server()` early and wait for `status().state == "ready"` before sending if you need the first events. Commands may be registered at any time. |
 | Service did not negotiate a capability | The wire capabilities the addon offers are `core, gauges, events, commands, error_capture, rooms, players, matches, scores, participation, feedback` (version 1). The service answers with the intersection; a call for a non-negotiated capability is a counted no-op (`status().noops[cap]++`). |
@@ -560,11 +562,12 @@ noted, but the facade discards it.
   unconfigured or consent is unavailable.
 - `submit_first_run_consent(diagnostics: bool, analytics: bool)` — stores both choices (analytics
   forced false when the manifest has no `client.consent.analytics`), applies them (installs or
-  uninstalls error capture, queues `run_start`/`device_info` if diagnostics became enabled, purges
+  uninstalls error capture, queues `run_start`/`device_info`/`device_snapshot` if diagnostics became enabled, purges
   disabled classes) and persists the queue.
-- `set_diagnostics(enabled: bool)` — store and apply the diagnostics choice. Disabling uninstalls
-  the error sink and purges queued diagnostics; enabling installs the sink and queues `run_start`
-  (if not already ended) and `device_info`.
+- `set_diagnostics(enabled: bool)` — store and apply the diagnostics choice. Disabling resets the
+  once-per-run snapshot flag, uninstalls the error sink and purges queued diagnostics; enabling
+  installs the sink and queues `run_start` (if not already ended), `device_info` and
+  `device_snapshot`.
 - `set_analytics(enabled: bool)` — store and apply the analytics choice. Disabling purges queued
   analytics. Without `client.consent.analytics` in the manifest analytics is unavailable and all
   analytics calls are dropped.
@@ -596,6 +599,19 @@ noted, but the facade discards it.
 - `disconnected(reason: String, initiated_by: String)` — queue `disconnect {reason,
   initiated_by}`. Diagnostics class.
 - `load_time(stage: String, ms: int)` — queue `load_time {stage, ms}`. Diagnostics class.
+- `device_snapshot` (automatic, not a helper) — queued once per app run while diagnostics is
+  enabled; the flag is in memory only, so a later app run sends it again. Fields: `os_version`,
+  `device_model`, `cpu_name`, `cpu_cores`, `ram_bucket` (`<4GB`, `4-8GB`, `8-16GB`, `16-32GB`,
+  `32GB+`, with slack for reserved memory), `gpu_name`, `gpu_vendor`, `gpu_type` (`integrated`,
+  `discrete`, `virtual`, `cpu`, `other`), `graphics_api_version`, `graphics_api` (`vulkan`,
+  `d3d12`, `metal`, `opengl3`, `other`), `renderer` (`forward_plus`, `mobile`,
+  `gl_compatibility`), `screen_w`, `screen_h`, `screen_dpi`, `screen_scale`, `refresh_hz`,
+  `window_w`, `window_h` and `vsync` (`disabled`, `enabled`, `adaptive`, `mailbox`). Empty,
+  `GenericDevice`, zero and negative values are omitted. It uses `OS`/`RenderingServer`/
+  `DisplayServer` queries (never `OS.get_unique_id` or `OS.get_video_adapter_driver_info`);
+  rendering driver/method calls go through `has_method`/`call` with a project-setting fallback for
+  `renderer`, so unavailable values are simply omitted. Web and mobile report only what those
+  platforms expose (for example `OS.get_version` is empty on Web).
 - `breadcrumb(kind: String, name: String, data: Dictionary = {})` — append to the in-memory
   breadcrumb ring (max 20), scrubbed with `redact()` values and reserved-key filtering; persisted
   in `session.json` and attached to error/unclean-exit reports. Not sent as its own record.
@@ -618,7 +634,8 @@ noted, but the facade discards it.
   install's events/samples/error_events/runs and its feedback responses/prompts, and, for
   `player_identity:"persistent"`, server rows whose `player_ref` equals that install id (including
   feedback rows). Anonymous feedback rows carry no install id, so they cannot be found by this call.
-  No-op if unconfigured.
+  The once-per-run snapshot flag is reset without sending immediately; a later app run or a fresh
+  diagnostics enable sends a snapshot for the new install. No-op if unconfigured.
 - `flush()` — immediate send attempt (also called on clean-exit markers).
 - Clean exit is recorded automatically on `NOTIFICATION_WM_CLOSE_REQUEST`, application pause
   (mobile background) and `NOTIFICATION_EXIT_TREE` (if not already ended), queueing `run_end` and
@@ -661,11 +678,13 @@ the node as the first argument; use `LiveOps.*` unless you need that boolean.
 - **Godot 4.2**: best-effort and untested in this repo; syntax sticks to 4.2-compatible constructs
   where it costs nothing, but `OS.add_logger`/`Logger` do not exist there, so the automatic error
   logger is not installed (lifecycle/performance/client telemetry and explicit events still work
-  as far as the engine allows). Treat 4.2 as unsupported for production crash capture.
+  as far as the engine allows). `device_snapshot` guards rendering-driver methods with
+  `has_method`/`call`, so unavailable values are omitted rather than failing. Treat 4.2 as
+  unsupported for production crash capture.
 - **Godot 3.x**: unsupported (GDScript 2 syntax, typed signals and `WebSocketPeer` usage require
   Godot 4).
 
-`plugin.cfg` version is `0.2.0`; the addon reports `addon_version` and `addon_commit` in `status()`
+`plugin.cfg` version is `0.3.0`; the addon reports `addon_version` and `addon_commit` in `status()`
 and sends both in `hello.addon` (`hello.addon.commit` is optional and additive; older services
 ignore it). The commit is stamped into `core/build_info.gd` by `git archive`; outside a release
 zip it reads as `dev`.

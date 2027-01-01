@@ -69,6 +69,17 @@ func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.
 	if err != nil {
 		return false, "", err
 	}
+	if v.Class == "diagnostics" {
+		if err := s.st.TouchInstall(ctx, store.InstallTouch{
+			GameID:    gameID,
+			InstallID: v.Ctx.InstallID,
+			Platform:  v.Ctx.Platform,
+			Release:   v.Ctx.GameVersion,
+			At:        v.Time,
+		}); err != nil {
+			return false, "", err
+		}
+	}
 	runID := v.Ctx.AppRunID
 	switch v.Type {
 	case "feedback.submitted", "feedback.shown":
@@ -143,6 +154,14 @@ func (s *Server) storeRecord(ctx context.Context, game *store.Game, m *manifest.
 			Payload:    payload,
 		}})
 		return false, "", err
+	case "device_snapshot":
+		return false, "", s.st.UpsertClientDevice(ctx, store.ClientDevice{
+			GameID:     gameID,
+			InstallID:  v.Ctx.InstallID,
+			RecordID:   v.RecordID,
+			ReportedAt: v.Time,
+			Payload:    string(v.Data),
+		})
 	case "screen_view", "funnel_step":
 		name := "client." + v.Type
 		payload := buildEventPayload(v.Type, v.Data, v, nil)

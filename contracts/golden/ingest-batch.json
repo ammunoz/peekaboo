@@ -53,6 +53,43 @@
         "round": null
       },
       "data": { "stage": "lobby", "ms": 420 }
+    },
+    {
+      "record_id": "ffeeddccbbaa99887766554433221103",
+      "type": "device_snapshot",
+      "time": 1766966398650,
+      "game_id": "minimal-game",
+      "server_id": "client",
+      "context": {
+        "game_version": "0.1.0",
+        "platform": "linux",
+        "app_run_id": "ffeeddccbbaa99887766554433221100",
+        "install_id": "0123456789abcdef0123456789abcdef",
+        "room_id": null,
+        "match_id": null,
+        "round": null
+      },
+      "data": {
+        "os_version": "Linux 6.1",
+        "device_model": "Desktop",
+        "cpu_name": "Example CPU",
+        "cpu_cores": 8,
+        "ram_bucket": "16-32GB",
+        "gpu_name": "Example GPU",
+        "gpu_vendor": "Example Vendor",
+        "gpu_type": "discrete",
+        "graphics_api": "vulkan",
+        "graphics_api_version": "1.3.280",
+        "renderer": "forward_plus",
+        "vsync": "enabled",
+        "screen_w": 1920,
+        "screen_h": 1080,
+        "screen_dpi": 96,
+        "screen_scale": 1.0,
+        "refresh_hz": 60,
+        "window_w": 1280,
+        "window_h": 720
+      }
     }
   ]
 }

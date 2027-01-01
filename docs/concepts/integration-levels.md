@@ -473,7 +473,8 @@ func _on_forget_device() -> void:
 - Client consent and storage live under `user://peekaboo/<game_id>/` (`consent.json`,
   `queue.json`, `install.json`, `session.json`, `delete.pending`), unless `storage_dir` is set.
 - Diagnostics (`opt_out` default): `run_start`, `run_end`, `error` (Godot 4.5+ logger),
-  `unclean_exit`, `frame_rate`, `load_time`, `connection_failed`, `disconnect`, `device_info`.
+  `unclean_exit`, `frame_rate`, `load_time`, `connection_failed`, `disconnect`, `device_info`,
+  `device_snapshot` (once per app run; needs the upgraded service).
   Analytics (only when the manifest has `client.consent.analytics`): `screen_view` (screen must be
   declared in `client.screens`), `funnel_step` (declared in `client.funnel`), and declared
   `game.*` events (top-level `events` or `client.events`, declared props only). Undeclared

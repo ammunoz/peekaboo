@@ -73,6 +73,34 @@ feedback_days = -1
 	}
 }
 
+func TestRetentionInstallInactiveDays(t *testing.T) {
+	cfg, err := Parse([]byte(`dev = true`))
+	if err != nil {
+		t.Fatalf("Parse default: %v", err)
+	}
+	if cfg.Retention.InstallDays != 0 {
+		t.Fatalf("default install_inactive_days = %d, want 0", cfg.Retention.InstallDays)
+	}
+	cfg, err = Parse([]byte(`
+dev = true
+[retention]
+install_inactive_days = 45
+`))
+	if err != nil {
+		t.Fatalf("Parse override: %v", err)
+	}
+	if cfg.Retention.InstallDays != 45 {
+		t.Fatalf("install_inactive_days = %d, want 45", cfg.Retention.InstallDays)
+	}
+	if _, err := Parse([]byte(`
+dev = true
+[retention]
+install_inactive_days = -1
+`)); err == nil || !strings.Contains(err.Error(), "install_inactive_days") {
+		t.Fatalf("install_inactive_days -1: got %v, want validation error", err)
+	}
+}
+
 func TestConfigContainerizedGame(t *testing.T) {
 	cfg, err := Parse([]byte(`
 dev = true

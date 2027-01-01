@@ -100,6 +100,41 @@ a `null` value means skipped, and at least one answer must remain. Reject codes:
 `undeclared_capability`, time-window codes). Feedback stored with a deleted
 response's record id is not restored.
 
+## Admin audience API
+
+Endpoints: `GET /api/v1/games/{g}/audience/installs` and
+`GET /api/v1/games/{g}/audience/performance`. Both require viewer on the game and have no
+capability gate. `range` is `7d|30d|90d` for installs and `7d|30d` for performance (default
+`30d`); optional `platform` and `release` filters; performance adds
+`group_by=platform|release|gpu|os_version` (default `platform`; `gpu` and `os_version` use the
+install's latest `client_devices` snapshot, with missing values grouped as `"unknown"`). Invalid
+values return `400` with `invalid_range` or `unsupported_group_by`.
+
+Installs response (`range` above, `platform`/`release` omitted):
+
+```json
+{"range":"30d","since_ms":1700000000000,
+ "kpis":{"total_installs":0,"new":0,"new_prior":null,"active_today":0,"new_today":0,
+         "active_30d":0,"returning_30d_pct":null},
+ "daily":[{"day":"2026-12-01","new":0,"returning":0}],
+ "by_platform":[{"key":"windows","installs":0}],
+ "by_release":[{"key":"1.4.0","installs":0}],
+ "platforms":["windows"],"releases":["1.4.0"]}
+```
+
+Performance response:
+
+```json
+{"range":"30d","group_by":"platform",
+ "kpis":{"installs_reporting":0,"median_fps":null,"slow_end_fps":null,"pct_under_30":null},
+ "groups":[{"key":"windows","installs":0,"median_fps":null,"slow_end_fps":null,
+            "runs":0,"crashes":0,"crash_rate_pct":null}],
+ "platforms":[],"releases":[]}
+```
+
+Definitions (UTC calendar-day windows, per-install medians, `"other"` release bucket and `null`
+rules) are in `docs/reference/api-http.md#audience-installs-and-performance`.
+
 ## Client ingest `POST /telemetry`
 
 Write-only, `Content-Type: application/json`, no key or cookies. Body:
@@ -116,6 +151,7 @@ Limits: batch ≤ 40 records and ≤ 32 KiB, record ≤ 16 KiB, message ≤ 1 Ki
 | `connection_failed` | diagnostics | `stage, reason, elapsed_ms, attempt` |
 | `disconnect` | diagnostics | `reason, initiated_by` |
 | `device_info` | diagnostics | `device_type, os_family` |
+| `device_snapshot` | diagnostics | optional: `os_version, device_model, cpu_name, gpu_name, gpu_vendor, graphics_api_version` (strings ≤256 B), `ram_bucket`, `gpu_type`, `graphics_api`, `renderer`, `vsync` (enums), `cpu_cores` (1-1024), `screen_w, screen_h, window_w, window_h` (1-65536), `screen_dpi, refresh_hz` (1-10000), `screen_scale` (>0, ≤10); stored in `client_devices` |
 | `screen_view`, `funnel_step` | analytics | declared names and props only |
 | declared `game.*` | analytics | declared names and props only |
 | `feedback.submitted` | feedback | `form, version, answers{key: value}, activity?, prompt_id?` |

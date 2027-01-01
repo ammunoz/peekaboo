@@ -586,7 +586,7 @@ func TestFeedbackNavScreenAndBadge(t *testing.T) {
 		t.Fatalf("nav = %d %v", code, nav)
 	}
 	g := findGame(nav, fbGameID)
-	wantScreens := "[overview crashes explore live matches scores participation players engagement feedback alerts releases]"
+	wantScreens := "[overview crashes explore live matches scores participation players engagement feedback audience alerts releases]"
 	screens := jsonStringSlice(t, g["screens"])
 	joined := "[" + strings.Join(screens, " ") + "]"
 	if joined != wantScreens {
