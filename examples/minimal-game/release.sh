@@ -44,7 +44,7 @@ fi
 EXAMPLE_DIR="$ROOT/examples/minimal-game"
 rm -rf "$EXAMPLE_DIR/addons/peekaboo"
 mkdir -p "$EXAMPLE_DIR/addons"
-cp -r "$ROOT/addons/peekaboo" "$EXAMPLE_DIR/addons/peekaboo"
+cp -R "$ROOT/addons/peekaboo" "$EXAMPLE_DIR/addons/peekaboo"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/peekaboo-example-release.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT

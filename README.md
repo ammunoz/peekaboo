@@ -35,7 +35,7 @@ make docs-check    # relative link check
 make hooks         # install the git hooks (pre-commit check, pre-push private-name check)
 ```
 
-`make check` needs Go, Node/npm, shellcheck, Python 3, git, jq and unzip. `make verify` also
+`make check` needs Go, Node/npm, shellcheck 0.12.0 or newer, Python 3, git, jq and unzip. `make verify` also
 needs gcc (for `test-race`), Godot 4.5+ and curl. `make image-test` needs Docker with Compose.
 `make` fails with `error: <tool> not found` when a tool is missing.
 

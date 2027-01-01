@@ -10,7 +10,7 @@
   private-name check from `$PEEKABOO_PRIVATE_NAMES`, `git config peekaboo.privateNames`, or
   `${XDG_CONFIG_HOME:-$HOME/.config}/peekaboo/private-names`, one name per line with `#`
   comments; tests use made-up names only).
-- Needs Go, Node/npm, shellcheck, Python 3, git, jq and unzip; gcc, Godot and curl for `verify`.
+- Needs Go, Node/npm, shellcheck 0.12.0+, Python 3, git, jq and unzip; gcc, Godot and curl for `verify`.
   `make test` builds the web UI and runs the Go and Godot addon tests.
 - `make docs-check` checks relative links in the docs.
 - The web UI is compiled into `web/dist` and embedded in the Go binary, so rebuild `make web`

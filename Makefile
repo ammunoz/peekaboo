@@ -158,6 +158,11 @@ test-race: web
 # docs-check.sh is Python despite its name, so shellcheck cannot read it.
 shellcheck:
 	$(call require_tools,shellcheck)
+	@v="$$(shellcheck --version | awk '/^version:/ { print $$2 }')"; \
+	if [ "$$(printf '%s\n' 0.12.0 "$$v" | sort -V | head -n 1)" != "0.12.0" ]; then \
+		echo "error: shellcheck 0.12.0 or newer required (found $$v)" >&2; \
+		exit 1; \
+	fi
 	@files="$$(find scripts deploy examples -type f \( -name '*.sh' -o -name 'peekaboo-update' -o -name 'peekaboo-backup-hook' -o -path 'deploy/host-template/release-gate' \) ! -name 'docs-check.sh' | sort)"; \
 	if [ -d .githooks ]; then files="$$files $$(find .githooks -type f | sort)"; fi; \
 	shellcheck $$files

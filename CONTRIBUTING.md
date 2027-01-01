@@ -16,7 +16,7 @@ Contributions are welcome: bug reports, fixes, new modules, docs and examples.
   scripts. It adds `test-race`, the Godot addon tests, `conformance`, `govulncheck` and
   `gitleaks`. Say in the description what you could not run (for example if you do not have
   Godot installed).
-- Required tools: Go, Node/npm, shellcheck, Python 3, git, jq and unzip for `make check`; gcc
+- Required tools: Go, Node/npm, shellcheck 0.12.0 or newer, Python 3, git, jq and unzip for `make check`; gcc
   (for `test-race`), Godot 4.5+ and curl for `make verify`. `make image-test` needs Docker with
   Compose. Missing tools fail with `error: <tool> not found`.
 - Install the git hooks with `make hooks` (`core.hooksPath .githooks`). The pre-commit hook runs

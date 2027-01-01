@@ -118,7 +118,7 @@ echo "conformance: registered game manifest and server key"
 # Sync the addon into the example project.
 rm -rf examples/minimal-game/addons/peekaboo
 mkdir -p examples/minimal-game/addons
-cp -r addons/peekaboo examples/minimal-game/addons/peekaboo
+cp -R addons/peekaboo examples/minimal-game/addons/peekaboo
 
 # Import the Godot project headlessly so global classes and resources resolve.
 timeout 60 "$GODOT_BIN" --headless --path examples/minimal-game --import >"$IMPORT_LOG" 2>&1 || { cat "$IMPORT_LOG" >&2; exit 1; }

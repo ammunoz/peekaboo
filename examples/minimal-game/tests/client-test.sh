@@ -19,7 +19,7 @@ done
 EXAMPLE_DIR="$ROOT/examples/minimal-game"
 rm -rf "$EXAMPLE_DIR/addons/peekaboo"
 mkdir -p "$EXAMPLE_DIR/addons"
-cp -r "$ROOT/addons/peekaboo" "$EXAMPLE_DIR/addons/peekaboo"
+cp -R "$ROOT/addons/peekaboo" "$EXAMPLE_DIR/addons/peekaboo"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/peekaboo-client-test.XXXXXX")"
 SERVER_PID=""

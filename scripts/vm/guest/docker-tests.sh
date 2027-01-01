@@ -355,7 +355,7 @@ phase1() {
     fail "Peekaboo container can see the Docker socket"
   fi
   mounts="$(docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' "$cid")"
-  if printf '%s\n' "$mounts" | grep -q 'docker.sock'; then
+  if grep -q 'docker.sock' <<<"$mounts"; then
     fail "Peekaboo container mounts the Docker socket"
   else
     pass "Peekaboo container has no Docker socket mount"
@@ -366,7 +366,7 @@ phase1() {
     -v /run/peekaboo-ctl:/run/peekaboo-ctl:ro "$RUNTIME_IMAGE" \
     bash -c 'exec 3<>/run/peekaboo-ctl/control.sock' 2>&1)" || SOCKET_RC=$?
   check_true "game uid 10002 cannot use the helper socket" test "$SOCKET_RC" -ne 0
-  if printf '%s\n' "$SOCKET_ERR" | grep -qi 'permission denied'; then
+  if grep -qi 'permission denied' <<<"$SOCKET_ERR"; then
     pass "helper socket refusal is permission denied"
   else
     fail "helper socket refusal is not permission denied (output: $SOCKET_ERR)"

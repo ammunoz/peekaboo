@@ -146,7 +146,7 @@ if command -v "$GODOT_BIN" >/dev/null 2>&1; then
   echo "demo: syncing addon and starting the example game (restarts when it exits)"
   rm -rf examples/minimal-game/addons/peekaboo
   mkdir -p examples/minimal-game/addons
-  cp -r addons/peekaboo examples/minimal-game/addons/peekaboo
+  cp -R addons/peekaboo examples/minimal-game/addons/peekaboo
   timeout --kill-after=5 60 "$GODOT_BIN" --headless --path examples/minimal-game --import >"$IMPORT_LOG" 2>&1 || true
 
   (

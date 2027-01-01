@@ -169,7 +169,7 @@ page_contains() {
   local url="$1" text="$2" desc="$3"
   local body
   body="$(curl -skf --max-time 5 "$url" 2>/dev/null || true)"
-  if printf '%s' "$body" | grep -Fq "$text"; then
+  if grep -Fq "$text" <<<"$body"; then
     pass "$desc"
   else
     fail "$desc (body: ${body:-<empty>})"
@@ -180,7 +180,7 @@ wait_page_contains() {
   local deadline=$((SECONDS + seconds)) body
   while [ "$SECONDS" -lt "$deadline" ]; do
     body="$(curl -skf --max-time 5 "$url" 2>/dev/null || true)"
-    if printf '%s' "$body" | grep -Fq "$text"; then
+    if grep -Fq "$text" <<<"$body"; then
       pass "$desc"
       return 0
     fi
@@ -356,7 +356,7 @@ phase1() {
   gate_expect 2 "release gate refuses extra argument"
   gate "id"
   gate_expect 2 "release gate refuses shell command"
-  if printf '%s\n' "$GATE_OUT" | grep -q 'uid='; then
+  if grep -q 'uid=' <<<"$GATE_OUT"; then
     fail "release gate ran a shell command"
   else
     pass "release gate returned no shell output"
@@ -635,7 +635,7 @@ EOF
     -f docker-compose.yml --profile caddy up -d --no-deps caddy --force-recreate) >/dev/null
   sleep 2
   staging_body="$(curl -sk --max-time 5 https://staging.example.com/ 2>/dev/null || true)"
-  if printf '%s' "$staging_body" | grep -Fq "$C_TEXT"; then
+  if grep -Fq "$C_TEXT" <<<"$staging_body"; then
     fail "staging site is off after removing the override"
   else
     pass "staging site is off after removing the override"
@@ -643,7 +643,7 @@ EOF
   wait_page_contains "https://game.example.com/" "$A_TEXT" 15 "production page still shows A after staging is off"
   cid="$(caddy_cid)"
   mounts="$(docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' "$cid")"
-  if printf '%s\n' "$mounts" | grep -Fq "$STAGING_ROOT"; then
+  if grep -Fq "$STAGING_ROOT" <<<"$mounts"; then
     fail "Caddy still mounts the staging release root after staging is off"
   else
     pass "Caddy no longer mounts the staging release root"

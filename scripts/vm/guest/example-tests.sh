@@ -347,7 +347,7 @@ wait_status '.schema == 1 and .build_id == "'"$RELEASE_EX"'"' 45 "example status
 echo "== example page, WebSocket and Peekaboo connection"
 wait_https "https://game.example.com/" 30 "Caddy serves the example page"
 PAGE_BODY="$(curl -skf --max-time 5 https://game.example.com/ 2>/dev/null || true)"
-if printf '%s' "$PAGE_BODY" | grep -Fq '<title>Minimal Game</title>'; then
+if grep -Fq '<title>Minimal Game</title>' <<<"$PAGE_BODY"; then
   pass "example page contains index.html"
 else
   fail "example page contains index.html (body: ${PAGE_BODY:-<empty>})"
