@@ -1054,6 +1054,68 @@ export interface ReleaseCompareResponse {
   };
 }
 
+// --- audience ----------------------------------------------------------------
+
+export interface AudienceInstallsKpis {
+  total_installs: number;
+  new: number;
+  new_prior: number | null;
+  active_today: number;
+  new_today: number;
+  active_30d: number;
+  returning_30d_pct: number | null;
+}
+
+export interface AudienceDailyRow {
+  day: string;
+  new: number;
+  returning: number;
+}
+
+export interface AudienceCountRow {
+  key: string;
+  installs: number;
+}
+
+export interface AudienceInstallsResponse {
+  range: string;
+  since_ms: number | null;
+  kpis: AudienceInstallsKpis;
+  daily: AudienceDailyRow[];
+  by_platform: AudienceCountRow[];
+  by_release: AudienceCountRow[];
+  platforms: string[];
+  releases: string[];
+}
+
+export interface AudiencePerformanceKpis {
+  installs_reporting: number;
+  median_fps: number | null;
+  slow_end_fps: number | null;
+  pct_under_30: number | null;
+}
+
+export interface AudiencePerformanceGroup {
+  key: string;
+  installs: number;
+  median_fps: number | null;
+  slow_end_fps: number | null;
+  runs: number;
+  crashes: number;
+  crash_rate_pct: number | null;
+}
+
+export type AudiencePerformanceGroupBy = "platform" | "release" | "gpu" | "os_version";
+
+export interface AudiencePerformanceResponse {
+  range: string;
+  group_by: AudiencePerformanceGroupBy;
+  kpis: AudiencePerformanceKpis;
+  groups: AudiencePerformanceGroup[];
+  platforms: string[];
+  releases: string[];
+}
+
 // --- errors -----------------------------------------------------------------
 
 export class ApiError extends Error {
@@ -1111,6 +1173,7 @@ const MESSAGES: Record<string, string> = {
   invalid_hold_s: "The hold duration must be between 0 and 604800 seconds.",
   invalid_request: "The request was not valid.",
   invalid_filter: "That filter is not valid.",
+  unsupported_group_by: "That grouping is not supported.",
 };
 
 export function apiErrorMessage(err: unknown): string {
@@ -1540,6 +1603,40 @@ export const api = {
         baseline: opts.baseline,
         server: opts.server,
         range: opts.range || "30d",
+      })}`,
+    );
+  },
+
+  // --- audience -------------------------------------------------------------
+
+  getAudienceInstalls(
+    gameId: string,
+    opts: { range?: string; platform?: string; release?: string } = {},
+  ): Promise<AudienceInstallsResponse> {
+    return request<AudienceInstallsResponse>(
+      `/api/v1/games/${enc(gameId)}/audience/installs${query({
+        range: opts.range || "30d",
+        platform: opts.platform,
+        release: opts.release,
+      })}`,
+    );
+  },
+
+  getAudiencePerformance(
+    gameId: string,
+    opts: {
+      range?: string;
+      platform?: string;
+      release?: string;
+      group_by?: AudiencePerformanceGroupBy;
+    } = {},
+  ): Promise<AudiencePerformanceResponse> {
+    return request<AudiencePerformanceResponse>(
+      `/api/v1/games/${enc(gameId)}/audience/performance${query({
+        range: opts.range || "30d",
+        platform: opts.platform,
+        release: opts.release,
+        group_by: opts.group_by || "platform",
       })}`,
     );
   },

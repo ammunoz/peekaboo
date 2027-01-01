@@ -25,8 +25,18 @@ const MAX_PUMPS := 16
 
 const DIAGNOSTIC_TYPES := [
 	"run_start", "run_end", "error", "unclean_exit", "frame_rate", "load_time",
-	"connection_failed", "disconnect", "device_info",
+	"connection_failed", "disconnect", "device_info", "device_snapshot",
 ]
+
+const SNAPSHOT_STRING_KEYS := [
+	"os_version", "device_model", "cpu_name", "gpu_name", "gpu_vendor",
+	"graphics_api_version",
+]
+const SNAPSHOT_RAM_BUCKETS := ["<4GB", "4-8GB", "8-16GB", "16-32GB", "32GB+"]
+const SNAPSHOT_GPU_TYPES := ["integrated", "discrete", "virtual", "cpu", "other"]
+const SNAPSHOT_GRAPHICS_APIS := ["vulkan", "d3d12", "metal", "opengl3", "other"]
+const SNAPSHOT_RENDERERS := ["forward_plus", "mobile", "gl_compatibility"]
+const SNAPSHOT_VSYNC_MODES := ["disabled", "enabled", "adaptive", "mailbox"]
 
 var role := "client"
 var config: Dictionary = {}
@@ -50,6 +60,7 @@ var consent = null
 var queue = null
 var transport = null
 var clock: Callable = Callable()
+var device_snapshot_hook: Callable = Callable()
 
 var _last_error := ""
 var _redactor = Redactor.new(64)
@@ -77,6 +88,7 @@ var _backoff_attempt := 0
 var _run_ended := false
 var _run_started := false
 var _log_owned := false
+var _snapshot_sent := false
 
 var _frame_times: Array = []
 var _frame_window_start_ms := 0
@@ -98,6 +110,8 @@ func setup(p_role: String, p_config: Dictionary) -> void:
 	var hook = config.get("transport_hook", null)
 	if typeof(config.get("clock", null)) == TYPE_CALLABLE:
 		clock = config.get("clock")
+	if typeof(config.get("device_snapshot_hook", null)) == TYPE_CALLABLE:
+		device_snapshot_hook = config.get("device_snapshot_hook")
 	configured = bool(config.get("configured", false)) and not endpoint.is_empty() and not game_id.is_empty()
 	if not configured:
 		state = "unconfigured"
@@ -140,6 +154,7 @@ func setup(p_role: String, p_config: Dictionary) -> void:
 			_run_started = true
 			_queue_record("run_start", {}, "diagnostics")
 		_maybe_device_info()
+		_maybe_device_snapshot()
 	_save_queue()
 	_save_session(false)
 	state = "ready"
@@ -218,6 +233,170 @@ func _maybe_device_info() -> void:
 	var data := {"device_type": device_type, "os_family": platform}
 	if _queue_record("device_info", data, "diagnostics"):
 		_write_install(true)
+
+func _maybe_device_snapshot() -> void:
+	if not configured or consent == null or not consent.effective("diagnostics"):
+		return
+	if _snapshot_sent:
+		return
+	if _queue_record("device_snapshot", _device_snapshot_data(), "diagnostics"):
+		_snapshot_sent = true
+
+func _device_snapshot_data() -> Dictionary:
+	var raw = {}
+	if device_snapshot_hook.is_valid():
+		var injected = device_snapshot_hook.call()
+		if typeof(injected) == TYPE_DICTIONARY:
+			raw = injected
+	else:
+		raw = _collect_device_snapshot()
+	return _clean_device_snapshot(raw)
+
+func _collect_device_snapshot() -> Dictionary:
+	var out: Dictionary = {}
+	out["os_version"] = _safe_call(OS, "get_version", "")
+	out["device_model"] = _safe_call(OS, "get_model_name", "")
+	out["cpu_name"] = _safe_call(OS, "get_processor_name", "")
+	out["cpu_cores"] = _safe_call(OS, "get_processor_count", 0)
+	var mem = _safe_call(OS, "get_memory_info", {})
+	if typeof(mem) == TYPE_DICTIONARY:
+		out["ram_bucket"] = _ram_bucket(int(mem.get("physical", 0)))
+	out["gpu_name"] = _safe_call(RenderingServer, "get_video_adapter_name", "")
+	out["gpu_vendor"] = _safe_call(RenderingServer, "get_video_adapter_vendor", "")
+	out["gpu_type"] = _gpu_type(_safe_call(RenderingServer, "get_video_adapter_type", 0))
+	out["graphics_api_version"] = _safe_call(RenderingServer, "get_video_adapter_api_version", "")
+	out["graphics_api"] = _graphics_api()
+	out["renderer"] = _renderer()
+	var screen_size = _safe_call(DisplayServer, "screen_get_size", Vector2i.ZERO)
+	if screen_size is Vector2i:
+		out["screen_w"] = (screen_size as Vector2i).x
+		out["screen_h"] = (screen_size as Vector2i).y
+	out["screen_scale"] = _safe_call(DisplayServer, "screen_get_scale", 0.0)
+	out["screen_dpi"] = _safe_call(DisplayServer, "screen_get_dpi", 0)
+	var refresh = _safe_call(DisplayServer, "screen_get_refresh_rate", -1.0)
+	if (typeof(refresh) == TYPE_FLOAT or typeof(refresh) == TYPE_INT) and float(refresh) > 0.0:
+		out["refresh_hz"] = int(round(float(refresh)))
+	var window_size = _safe_call(DisplayServer, "window_get_size", Vector2i.ZERO)
+	if window_size is Vector2i:
+		out["window_w"] = (window_size as Vector2i).x
+		out["window_h"] = (window_size as Vector2i).y
+	out["vsync"] = _vsync_mode(_safe_call(DisplayServer, "window_get_vsync_mode", -1))
+	return out
+
+func _safe_call(obj, method: String, fallback):
+	if obj != null and obj.has_method(method):
+		return obj.call(method)
+	return fallback
+
+func _ram_bucket(physical_bytes: int) -> String:
+	if physical_bytes <= 0:
+		return ""
+	var gib := float(physical_bytes) / 1073741824.0
+	if gib < 3.5:
+		return "<4GB"
+	if gib < 7.5:
+		return "4-8GB"
+	if gib < 15.5:
+		return "8-16GB"
+	if gib < 31.5:
+		return "16-32GB"
+	return "32GB+"
+
+func _gpu_type(raw) -> String:
+	match int(raw):
+		1:
+			return "integrated"
+		2:
+			return "discrete"
+		3:
+			return "virtual"
+		4:
+			return "cpu"
+	return ""
+
+func _graphics_api() -> String:
+	var driver := ""
+	if RenderingServer.has_method("get_current_rendering_driver_name"):
+		driver = str(RenderingServer.call("get_current_rendering_driver_name")).to_lower()
+	if driver.is_empty():
+		return ""
+	match driver:
+		"vulkan":
+			return "vulkan"
+		"d3d12":
+			return "d3d12"
+		"metal":
+			return "metal"
+		"opengl3", "opengl3_es", "opengl3_angle":
+			return "opengl3"
+	if driver.begins_with("opengl3"):
+		return "opengl3"
+	return "other"
+
+func _renderer() -> String:
+	var method := ""
+	if RenderingServer.has_method("get_current_rendering_method"):
+		method = str(RenderingServer.call("get_current_rendering_method")).to_lower()
+	if method.is_empty():
+		method = str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "")).to_lower()
+	if SNAPSHOT_RENDERERS.has(method):
+		return method
+	return ""
+
+func _vsync_mode(raw) -> String:
+	match int(raw):
+		0:
+			return "disabled"
+		1:
+			return "enabled"
+		2:
+			return "adaptive"
+		3:
+			return "mailbox"
+	return ""
+
+func _clean_device_snapshot(raw: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for key in SNAPSHOT_STRING_KEYS:
+		if raw.has(key) and typeof(raw[key]) == TYPE_STRING:
+			var text := str(raw[key]).strip_edges()
+			if not text.is_empty() and text != "GenericDevice":
+				out[key] = Queue.truncate_bytes(text, Queue.MAX_STRING_BYTES)
+	_enums(out, raw, "ram_bucket", SNAPSHOT_RAM_BUCKETS)
+	_enums(out, raw, "gpu_type", SNAPSHOT_GPU_TYPES)
+	_enums(out, raw, "graphics_api", SNAPSHOT_GRAPHICS_APIS)
+	_enums(out, raw, "renderer", SNAPSHOT_RENDERERS)
+	_enums(out, raw, "vsync", SNAPSHOT_VSYNC_MODES)
+	_int_field(out, raw, "cpu_cores", 1, 1024)
+	_int_field(out, raw, "screen_w", 1, 65536)
+	_int_field(out, raw, "screen_h", 1, 65536)
+	_int_field(out, raw, "window_w", 1, 65536)
+	_int_field(out, raw, "window_h", 1, 65536)
+	_int_field(out, raw, "screen_dpi", 1, 10000)
+	_int_field(out, raw, "refresh_hz", 1, 10000)
+	if raw.has("screen_scale") and (typeof(raw["screen_scale"]) == TYPE_INT or typeof(raw["screen_scale"]) == TYPE_FLOAT):
+		var scale := float(raw["screen_scale"])
+		if is_finite(scale) and scale > 0.0 and scale <= 10.0:
+			out["screen_scale"] = scale
+	return out
+
+func _enums(out: Dictionary, raw: Dictionary, key: String, allowed: Array) -> void:
+	if not raw.has(key) or typeof(raw[key]) != TYPE_STRING:
+		return
+	var value := str(raw[key]).strip_edges()
+	if allowed.has(value):
+		out[key] = value
+
+func _int_field(out: Dictionary, raw: Dictionary, key: String, min_value: int, max_value: int) -> void:
+	if not raw.has(key):
+		return
+	var kind := typeof(raw[key])
+	if kind != TYPE_INT and kind != TYPE_FLOAT:
+		return
+	var value := float(raw[key])
+	if not is_finite(value) or value < float(min_value):
+		return
+	out[key] = min(int(round(value)), max_value)
 
 func _save_session(clean: bool) -> void:
 	if _session_path.is_empty():
@@ -320,7 +499,9 @@ func _apply_consent() -> void:
 			_run_started = true
 			_queue_record("run_start", {}, "diagnostics")
 		_maybe_device_info()
+		_maybe_device_snapshot()
 	else:
+		_snapshot_sent = false
 		if queue != null:
 			queue.purge_class("diagnostics")
 		if _log_owned:
@@ -672,6 +853,7 @@ func forget_this_device() -> void:
 		queue.clear()
 		_save_queue()
 	_breadcrumbs.clear()
+	_snapshot_sent = false
 	install_id = Wire.random_hex(16)
 	_new_install = true
 	_write_install(false)

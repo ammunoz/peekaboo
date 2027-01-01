@@ -3,6 +3,21 @@
 The version matches `plugin.cfg` and `core/wire.gd`; release tags are `vX.Y.Z`.
 Each entry states which Peekaboo service version it needs.
 
+## 0.3.0
+
+Needs the upgraded Peekaboo service that accepts `device_snapshot`. Older services reject that
+record individually (the client drops rejected records); the rest of telemetry keeps working.
+
+- New `device_snapshot` diagnostic record, sent once per app run when diagnostics is enabled and
+  not persisted: OS version, device model, CPU name and cores, RAM bucket, GPU name/vendor/type
+  and API version, graphics API and renderer, screen/window sizes, DPI, scale, refresh rate and
+  V-Sync. Empty, `GenericDevice`, zero and negative values are omitted. No unique device ID or
+  slow video-adapter driver query is used.
+- New `device_snapshot_hook` client install option: a test seam Callable returning a raw hardware
+  Dictionary, like `transport_hook` and `clock`.
+- The dashboard's Audience performance tab can group by GPU and OS version (with the upgraded
+  service).
+
 ## 0.2.0
 
 First public release. Needs Peekaboo service 0.2.0 or newer for the full feature set; the wire

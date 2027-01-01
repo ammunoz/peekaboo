@@ -27,6 +27,7 @@ const SYMBOLS: Record<string, string> = {
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   message: '<path d="M21 12a8 8 0 0 1-8 8H4l1.8-3.2A8 8 0 1 1 21 12z"/><path d="M9 11h7M9 14h4"/>',
   send: '<path d="M21 3 3 10l7 3 3 7 8-17z"/><path d="M10 13 21 3"/>',
+  audience: '<circle cx="8" cy="8" r="3"/><path d="M2 20a6 6 0 0 1 12 0"/><path d="M15 20v-7M19 20V9M23 20V5"/>',
 };
 
 export type IconName = keyof typeof SYMBOLS;
@@ -69,6 +70,7 @@ const SCREEN_ICONS: Record<string, string> = {
   operations: "sliders",
   alerts: "alert",
   audit: "shield",
+  audience: "audience",
 };
 
 export function screenIcon(screen: string): string {

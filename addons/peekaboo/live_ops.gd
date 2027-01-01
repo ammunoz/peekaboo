@@ -153,6 +153,8 @@ static func install_client(options: Dictionary = {}) -> Error:
 		config["transport_hook"] = options["transport_hook"]
 	if options.has("clock"):
 		config["clock"] = options["clock"]
+	if options.has("device_snapshot_hook"):
+		config["device_snapshot_hook"] = options["device_snapshot_hook"]
 	var node: Node = ClientNode.new()
 	node.name = "LiveOps"
 	node.setup("client", config)

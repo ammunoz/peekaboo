@@ -61,7 +61,7 @@ func _manifest(consent: Dictionary) -> String:
 	out.close()
 	return path
 
-func _install(consent: Dictionary, fake, clock_state = null, subdir := "store") -> int:
+func _install(consent: Dictionary, fake, clock_state = null, subdir := "store", snapshot_hook = null) -> int:
 	var opts := {
 		"manifest_path": _manifest(consent),
 		"endpoint": "https://game.example",
@@ -71,6 +71,8 @@ func _install(consent: Dictionary, fake, clock_state = null, subdir := "store") 
 	}
 	if clock_state != null:
 		opts["clock"] = func(): return int(clock_state["now"])
+	if snapshot_hook != null:
+		opts["device_snapshot_hook"] = snapshot_hook
 	return Facade.install_client(opts)
 
 func _has_type(node, typ: String) -> bool:
@@ -80,10 +82,15 @@ func _has_type(node, typ: String) -> bool:
 	return false
 
 func _find_record(node, typ: String) -> Dictionary:
+	var recs := _records_of_type(node, typ)
+	return recs[0] if not recs.is_empty() else {}
+
+func _records_of_type(node, typ: String) -> Array:
+	var out: Array = []
 	for e in node.queue.entries:
 		if str(e["record"].get("type", "")) == typ:
-			return e["record"]
-	return {}
+			out.append(e["record"])
+	return out
 
 func test_opt_in_defaults_disable_until_enabled() -> Array:
 	var fake = FakeTransport.new()
@@ -132,7 +139,7 @@ func test_opt_out_defaults_enabled() -> Array:
 	if not st["consent"]["diagnostics"] or not st["consent"]["analytics"]:
 		return [false, "opt_out defaults should be enabled: " + str(st["consent"])]
 	var node = Facade.node()
-	if not _has_type(node, "run_start") or not _has_type(node, "device_info"):
+	if not _has_type(node, "run_start") or not _has_type(node, "device_info") or not _has_type(node, "device_snapshot"):
 		return [false, "startup diagnostics not queued (queue=%s)" % str(node.queue.class_counts())]
 	Facade.screen("lobby")
 	if node.queue.count_class("analytics") != 1:
@@ -315,4 +322,118 @@ func test_clean_close_marker_prevents_unclean_exit() -> Array:
 	_install({"analytics": "opt_out", "diagnostics": "opt_out"}, fake2)
 	if _has_type(Facade.node(), "unclean_exit"):
 		return [false, "unclean_exit queued after clean close marker"]
+	return [true, "ok"]
+
+
+func test_device_snapshot_once_per_run() -> Array:
+	var calls := {"n": 0}
+	var hook := func():
+		calls["n"] += 1
+		return {
+			"os_version": "14.2",
+			"gpu_name": "Test GPU",
+			"gpu_type": "discrete",
+			"ram_bucket": "8-16GB",
+			"cpu_cores": 8,
+		}
+	var fake = FakeTransport.new()
+	if _install({"analytics": "opt_out", "diagnostics": "opt_out"}, fake, null, "store", hook) != OK:
+		return [false, "install failed"]
+	var node = Facade.node()
+	var recs := _records_of_type(node, "device_snapshot")
+	if recs.size() != 1:
+		return [false, "expected one snapshot on startup, got %d" % recs.size()]
+	var data: Dictionary = recs[0]["data"]
+	if str(data.get("os_version", "")) != "14.2" or str(data.get("gpu_name", "")) != "Test GPU":
+		return [false, "snapshot data wrong: " + str(data)]
+	if int(data.get("cpu_cores", 0)) != 8 or str(data.get("gpu_type", "")) != "discrete":
+		return [false, "snapshot fields wrong: " + str(data)]
+	Facade.set_diagnostics(true)
+	if _records_of_type(node, "device_snapshot").size() != 1 or int(calls["n"]) != 1:
+		return [false, "snapshot sent twice while diagnostics stayed on (calls=%d)" % int(calls["n"])]
+	Facade.set_diagnostics(false)
+	if _records_of_type(node, "device_snapshot").size() != 0:
+		return [false, "disabling diagnostics did not purge snapshot"]
+	Facade.set_diagnostics(true)
+	if _records_of_type(node, "device_snapshot").size() != 1 or int(calls["n"]) != 2:
+		return [false, "re-enabling diagnostics did not send a fresh snapshot"]
+	Facade.forget_this_device()
+	if _records_of_type(node, "device_snapshot").size() != 0:
+		return [false, "snapshot survived forget_this_device"]
+	if int(calls["n"]) != 2:
+		return [false, "forget_this_device sent a snapshot immediately"]
+	Facade.shutdown()
+	var fake2 = FakeTransport.new()
+	var hook2 := func():
+		calls["n"] += 1
+		return {"os_version": "14.2"}
+	if _install({"analytics": "opt_out", "diagnostics": "opt_out"}, fake2, null, "store", hook2) != OK:
+		return [false, "second install failed"]
+	var node2 = Facade.node()
+	if _records_of_type(node2, "device_snapshot").size() != 1:
+		return [false, "snapshot not sent on the next app run"]
+	return [true, "ok"]
+
+func test_device_snapshot_requires_diagnostics() -> Array:
+	var calls := {"n": 0}
+	var hook := func():
+		calls["n"] += 1
+		return {"os_version": "14.2", "gpu_name": "Test GPU"}
+	var fake = FakeTransport.new()
+	if _install({"analytics": "opt_in", "diagnostics": "opt_in"}, fake, null, "store", hook) != OK:
+		return [false, "install failed"]
+	var node = Facade.node()
+	if not _records_of_type(node, "device_snapshot").is_empty() or int(calls["n"]) != 0:
+		return [false, "snapshot collected or queued with diagnostics off"]
+	Facade.set_diagnostics(true)
+	if _records_of_type(node, "device_snapshot").size() != 1 or int(calls["n"]) != 1:
+		return [false, "snapshot not sent when diagnostics was enabled"]
+	return [true, "ok"]
+
+func test_device_snapshot_omits_empty_values() -> Array:
+	var hook := func():
+		return {
+			"os_version": "",
+			"device_model": "GenericDevice",
+			"cpu_name": "   ",
+			"cpu_cores": 0,
+			"ram_bucket": "8-16GB",
+			"gpu_name": "Test GPU",
+			"gpu_vendor": "",
+			"gpu_type": "integrated",
+			"graphics_api": "vulkan",
+			"graphics_api_version": "",
+			"renderer": "mobile",
+			"vsync": "enabled",
+			"screen_w": -1,
+			"screen_h": 1920,
+			"screen_scale": 0.0,
+			"screen_dpi": 0,
+			"refresh_hz": -1,
+			"window_w": 0,
+			"window_h": 1080,
+			"bogus": "drop me",
+		}
+	var fake = FakeTransport.new()
+	if _install({"analytics": "opt_out", "diagnostics": "opt_out"}, fake, null, "store", hook) != OK:
+		return [false, "install failed"]
+	var node = Facade.node()
+	var rec := _find_record(node, "device_snapshot")
+	if rec.is_empty():
+		return [false, "device_snapshot not queued"]
+	var data: Dictionary = rec["data"]
+	var omitted := [
+		"os_version", "device_model", "cpu_name", "cpu_cores", "gpu_vendor",
+		"graphics_api_version", "screen_w", "screen_scale", "screen_dpi",
+		"refresh_hz", "window_w", "bogus",
+	]
+	for key in omitted:
+		if data.has(key):
+			return [false, "empty/negative value not omitted for %s: %s" % [key, str(data)]]
+	if str(data.get("ram_bucket", "")) != "8-16GB" or str(data.get("gpu_name", "")) != "Test GPU":
+		return [false, "valid strings missing: " + str(data)]
+	if str(data.get("gpu_type", "")) != "integrated" or str(data.get("renderer", "")) != "mobile" or str(data.get("vsync", "")) != "enabled":
+		return [false, "valid enums missing: " + str(data)]
+	if int(data.get("screen_h", 0)) != 1920 or int(data.get("window_h", 0)) != 1080:
+		return [false, "positive ints missing: " + str(data)]
 	return [true, "ok"]

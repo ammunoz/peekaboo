@@ -10,7 +10,7 @@ Self-hosted LiveOps reporting for Godot games. The static API is `class_name Liv
 2. Unzip it into your Godot project root, next to `project.godot`. It creates `addons/peekaboo/`:
 
    ```sh
-   unzip peekaboo-addon-0.2.0.zip -d /path/to/project
+   unzip peekaboo-addon-0.3.0.zip -d /path/to/project
    ```
 
 3. Let Godot import once so the global class cache is rebuilt (needed for headless runs):

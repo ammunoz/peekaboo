@@ -21,6 +21,7 @@ import { MatchesScreen } from "./screens/Matches";
 import { OperationsScreen } from "./screens/Operations";
 import { AlertsScreen } from "./screens/Alerts";
 import { ReleasesScreen } from "./screens/Releases";
+import { AudienceScreen } from "./screens/Audience";
 
 // --- routing ----------------------------------------------------------------
 
@@ -86,6 +87,7 @@ const SCREEN_TITLES: Record<string, string> = {
   operations: "Operations",
   alerts: "Alerts",
   releases: "Releases",
+  audience: "Audience",
 };
 
 function screenTitle(id: string): string {
@@ -123,6 +125,8 @@ function screenSubtitle(screen: string, game: NavGame, server: string): string {
       return "Active and recent alerts for this game. Acknowledge or resolve them, and tune the rules that raise them.";
     case "releases":
       return "Health metrics per release and a side-by-side comparison of two releases.";
+    case "audience":
+      return "Installs, activity and frame rate across players. Covers all servers.";
     default:
       return `${game.display_name || game.game_id} · ${scope}`;
   }
@@ -513,6 +517,8 @@ export function App() {
         );
       } else if (route.screen === "releases") {
         page = <ReleasesScreen key={`${g.game_id}:releases`} game={g} server={serverSel} tick={tick} now={now} />;
+      } else if (route.screen === "audience") {
+        page = <AudienceScreen key={`${g.game_id}:audience`} game={g} server={serverSel} tick={tick} now={now} />;
       } else if (route.screen === "engagement") {
         page = <EngagementScreen key={`${g.game_id}:engagement`} game={g} server={serverSel} tick={tick} />;
       } else if (route.screen === "feedback") {
