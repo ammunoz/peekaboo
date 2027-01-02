@@ -18,6 +18,7 @@ tools on a Docker host without the native service, see
 | `systemd/peekaboo-backup.timer` | `/etc/systemd/system/` | daily timer with `Persistent=true` |
 | `systemd/peekaboo-release@.service` | `/etc/systemd/system/` | oneshot root release command for `<game>.<server>.<verb>`; `SuccessExitStatus=4 8` |
 | `systemd/peekaboo-release-tick@.timer` | `/etc/systemd/system/` | 15 s release tick timer for `<game>.<server>` (`tick` recovers and applies waiting releases) |
+| `systemd/peekaboo-release-shutdown@.service` | `/etc/systemd/system/` | per-server oneshot unit for `<game>.<server>`: `boot` removes the shutdown flag and `shutdown` stops the container cleanly before a host shutdown or reboot |
 | `tmpfiles/peekaboo.conf` | `/usr/lib/tmpfiles.d/` | native install: creates `/run/peekaboo-ctl`, data, backup and config directories |
 | `tmpfiles/peekaboo-docker-host.conf` | `/usr/lib/tmpfiles.d/` | Docker host: creates `/run/peekaboo-ctl`, config and release directories |
 | `nftables/peekaboo.nft` | `/etc/nftables.d/` | blocks non-root loopback access to `tcp/8787`; loaded by `peekaboo-firewall.service` |
@@ -35,20 +36,25 @@ tools on a Docker host without the native service, see
 | `systemd/peekaboo-backup-hook.service` | `/etc/systemd/system/` | oneshot service for the off-site backup hook (native) |
 | `systemd/peekaboo-backup-hook.timer` | `/etc/systemd/system/` | hourly off-site backup hook timer (native, installed disabled) |
 | `peekaboo-backup-hook.conf` (created by installers) | `/etc/peekaboo-backup-hook.conf` | backup hook settings (`HOOK`, optional `PROJECT_DIR`, `BACKUP_DIR`, `TIMEOUT`); never overwritten |
-| `install-docker-host.sh` | run from repo checkout or installed copy | Docker-host installer (idempotent, unattended, `--from-release VERSION`, `--uninstall`) |
+| `install-docker-host.sh` | run from repo checkout or installed copy | Docker-host installer (idempotent, unattended, `--from-release VERSION`, `--check`, `--uninstall`) |
 | `uninstall-docker-host.sh` | run from repo checkout or installed copy | wrapper for `install-docker-host.sh --uninstall` |
 | `update-host-tools.sh` | run from repo checkout or `/usr/local/sbin/peekaboo-update-host-tools` | download, verify and atomically update the Docker-host tools from a release |
-| `lib/common.sh` | sourced by the installers | shared writable-path, file-writing and install helpers |
+| `lib/common.sh` | `/usr/local/lib/peekaboo/deploy/lib/common.sh` | shared writable-path, file-writing and install helpers; also sourced by `peekaboo-ctl adapter add/remove` to refresh helper paths |
 
 Notes:
 
-- `install.sh` writes the `ReadWritePaths` drop-in for `peekaboo-ctl@.service`
-  from the adapters in `/etc/peekaboo/adapters.d`; re-run it after changing
-  adapters so the helper can write hold/lock files and `writable_paths`.
+- `install.sh` writes the initial `ReadWritePaths` drop-in for `peekaboo-ctl@.service`
+  from the adapters in `/etc/peekaboo/adapters.d`; `peekaboo-ctl adapter add/remove`
+  refreshes that drop-in from then on, reloading systemd and restarting the helper
+  only when active and idle.
 - `peekaboo backup`/`restore` are implemented and the backup timer uses them
   (see `docs/guides/backups.md`).
 - The release units run `/usr/local/bin/peekaboo-ctl release run`; see
   `docs/reference/releases.md` for configuration, triggers and the writable paths they need.
+  Enable `peekaboo-release-tick@<game>.<server>.timer` to apply releases and start games after
+  boot, and `peekaboo-release-shutdown@<game>.<server>.service` beside it for clean stops at
+  host shutdown and reboot. The shutdown unit needs the matching `peekaboo-ctl` binary, so
+  `update-host-tools.sh` installs both together.
 - `install-docker-host.sh` installs the same helper and release units but no native
   service: it renders `@PEEKABOO_UID@` in the base helper unit and writes numeric
   `SocketGroup` and `--allow-uid` drop-ins from `--helper-user` (default 10001),

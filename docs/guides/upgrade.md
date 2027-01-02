@@ -6,7 +6,7 @@ Peekaboo has three independently versioned parts that must keep talking to each 
 |---|---|---|---|
 | Service + admin UI | binary build, database `user_version` | `/opt/peekaboo/bin/peekaboo` (UI embedded in the binary) | replacing the binary and restarting |
 | Game agent protocol | WebSocket subprotocol `peekaboo.v1`, auth transcript `peekaboo-auth-v1` | service and `addons/peekaboo/core/` | changing both sides together only for a new subprotocol |
-| Addon | `addon_version` `0.3.0` (`addons/peekaboo/plugin.cfg`) | copied into each game repository | extracting the release zip (or copying `addons/peekaboo/`) and redeploying the game; see [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) |
+| Addon | `addon_version` `0.3.1` (`addons/peekaboo/plugin.cfg`) | copied into each game repository | extracting the release zip (or copying `addons/peekaboo/`) and redeploying the game; see [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) |
 | Manifest | `manifest_version: 1` | `peekaboo.json` in each game repository | `peekaboo manifest add` or the server's `declarations` message |
 
 The root helper `peekaboo-ctl` is a separate root-privileged binary and adapter format (see
@@ -221,22 +221,24 @@ sudo deploy/install.sh --bins /path/to/new/bin --tailscale-host <existing-host> 
 The installer is intended to be idempotent, keeps existing config unless explicitly told to
 rewrite roles, never overwrites `/etc/peekaboo-backup-hook.conf`, and does not rewrite an existing
 Caddyfile. It installs the backup copy hook units and timer (disabled); an existing enabled timer
-stays as it is. If only adapters changed, re-running the installer regenerates the helper
-`ReadWritePaths` drop-in; for adapter file syntax and probe changes see
+stays as it is. If only adapters changed, `peekaboo-ctl adapter add` and `adapter remove` refresh
+the helper `ReadWritePaths` drop-in automatically (reload systemd, restart the helper only when
+active and idle); for adapter file syntax and probe changes see
 [reference/helper.md](../reference/helper.md).
 
 ### 3.3 Addon in a game
 
-The addon is vendored into each game repository, not loaded from Peekaboo. Version `0.3.0` is
+The addon is vendored into each game repository, not loaded from Peekaboo. Version `0.3.1` is
 current (`0.2.0` was the first release); read
 [addons/peekaboo/CHANGELOG.md](../../addons/peekaboo/CHANGELOG.md) for breaking changes and the
-service version each addon version needs. **Upgrade the Peekaboo service before deploying addon
-`0.3.0`.** Its `device_snapshot` diagnostic is unknown to older services, which reject it per
-record; the rest of telemetry keeps working, but hardware details and GPU/OS grouping stay empty
-until the service is upgraded. In the game repo:
+service version each addon version needs. Addon `0.3.1` adds no service requirement and only
+ships Godot `.uid` files; it works with any `0.3.x` service. **Upgrade the Peekaboo service before
+deploying addon `0.3.0`** if you still use it: its `device_snapshot` diagnostic is unknown to
+older services, which reject it per record; the rest of telemetry keeps working, but hardware
+details and GPU/OS grouping stay empty until the service is upgraded. In the game repo:
 
 1. Download `peekaboo-addon-<version>.zip` from the matching Peekaboo release and extract it into
-   the project root (`unzip peekaboo-addon-0.3.0.zip -d .`), or run
+   the project root (`unzip peekaboo-addon-0.3.1.zip -d .`), or run
    `scripts/fetch-addon.sh --channel latest --out .`; both create `addons/peekaboo/`. Replace the
    whole folder (do not merge old and new files by hand). Contributors working from a checkout
    can copy `addons/peekaboo/` instead. See [reference/addon.md](../reference/addon.md).
@@ -268,6 +270,116 @@ After editing `/etc/peekaboo/peekaboo.toml` or `/etc/peekaboo/roles.toml`, valid
 and a browser session must fetch `/api/v1/me` again for the new role. Never edit the live SQLite
 database by hand during an upgrade.
 
+### 3.5 Upgrading from v0.3.0 to v0.3.1
+
+v0.3.1 has no database migration and no required change to `peekaboo.toml`, `roles.toml` or an
+existing release config. The addon `0.3.1` works with any `0.3.x` service (see §3.3). Existing
+hosts need the following by hand.
+
+**Host tools and installer**
+
+- **Native install:** re-run `deploy/install.sh` with the new `--bins` directory as in §3.2.
+  Besides the binaries it installs `/usr/local/lib/peekaboo/deploy/lib/common.sh`, which
+  `peekaboo-ctl adapter add` and `adapter remove` use to refresh the helper's `ReadWritePaths`
+  drop-in. Without that file the refresh warns and is skipped; adapter changes still no longer
+  need an installer re-run once it is installed.
+- **Docker host:** run `sudo peekaboo-update-host-tools 0.3.1`. It installs the new
+  `peekaboo-ctl` commands (`adapter remove`, `release stop`/`start`), the `boot`/`shutdown` run
+  verbs, `peekaboo-release-shutdown@.service` and `/usr/local/lib/peekaboo/deploy/lib/common.sh`,
+  and refreshes the installed deploy assets under `/usr/local/lib/peekaboo/deploy/`. It never
+  touches `/opt/game-host`, `/etc/peekaboo`, releases or holds, and never restarts a game.
+- **new installer options (all off by default):**
+  `--operator USER` gives an existing login read access to the game run folders through group
+  `peekaboo-operators` (mode `2750`; the game must write its status file group-readable, for
+  example `0640`); `--egress-block` creates and enables `peekaboo-egress.slice` (requires Docker's
+  `systemd` cgroup driver; also set `GAME_CGROUP_PARENT=peekaboo-egress.slice` in the game's
+  `.env` and recreate the game container); `--check` checks an installed host without changing
+  anything (exit `0` with warnings allowed, `1` on errors, `2` on usage). The installer records
+  created groups, operator membership and the egress setting in
+  `/var/lib/peekaboo-update/installer-state`.
+- Existing v0.3.0 Docker hosts did not get a `peekaboo-helper` group. After updating, run
+  `sudo deploy/install-docker-host.sh --check` (from the release or a checkout); if it reports no
+  group with the helper gid (default `10001`), re-run the v0.3.1 installer with your existing
+  options to create it. Re-running the installer is not needed for adapter add/remove itself.
+- **new unit to enable:** enable `peekaboo-release-shutdown@<game>.<server>.service` per game
+  server, beside the release tick timer:
+
+  ```sh
+  sudo systemctl enable peekaboo-release-shutdown@my-game.prod-1.service
+  ```
+
+  The updater installs the unit and matching `peekaboo-ctl` together but never enables it. The
+  tick timer was already required and stays enabled; it is still what starts the game after boot.
+
+**Host template files (`/opt/game-host`)**
+
+The updater does not touch `/opt/game-host`. Copy the changed files from `deploy/host-template/`
+(a release tarball, a checkout, or `/usr/local/lib/peekaboo/deploy/host-template/`) and keep local
+edits:
+
+- **Caddy:** copy `Caddyfile` and the new always-mounted files `caddy-global.caddy`,
+  `caddy-game-site.caddy`, `caddy-extra.caddy`, `telemetry.caddy` and `telemetry-site.caddy` into
+  `/opt/game-host/`. The updated `docker-compose.yml` mounts all of them with
+  `create_host_path: false`, so they must exist even when still comment-only. If you customized
+  `Caddyfile`, keep your site routes and merge in `admin unix//run/caddy/admin.sock`, the global,
+  site and extra imports, and the telemetry import.
+- **`docker-compose.yml`:** adds the `/run/caddy` admin-socket tmpfs, the extension-file mounts,
+  optional `cgroup_parent: ${GAME_CGROUP_PARENT:-}`, the `GAME_RELEASE_ID:-none` and
+  `--build-id none` defaults (so Caddy can start before the first release) and updated stop
+  comments. In the one-file setup keep your local `command:` edits and merge this file; in the
+  two-file setup copy the base file over and keep your settings in `docker-compose.game.yml`.
+  `docker-compose.game.example.yml` is new and optional; `docker-compose.staging.yml`,
+  `staging.caddy` and `staging-disabled.caddy` did not change.
+- **`stop-entrypoint.sh`:** copy the new version for the protected clean-stop behaviour (the game
+  ignores `SIGTERM`/`SIGINT` when `GAME_STOP_FILE` is set; the timeout and a second signal go
+  straight to `SIGKILL`) and the idle `wait` loop. Keep any local edits.
+- **Release gate:** copy `release-gate` to `/usr/local/sbin/peekaboo-release-gate` (root:root
+  0755) to gain the `deploy` verb, and add the exact `--apply` line from `release-gate.sudoers`
+  for each game/server to `/etc/sudoers.d/peekaboo-release-gate` with `visudo`. Keep existing
+  lines, user and keys; `authorized_keys.example` did not change.
+- **Reference files, not overwritten:** do not replace `/opt/game-host/.env`. New optional
+  settings are `GAME_CGROUP_PARENT=peekaboo-egress.slice` (with `--egress-block`), and
+  `PEEKABOO_TELEMETRY_HOST` is now optional (leaving it empty serves only the game site's
+  same-origin `/telemetry`); an existing telemetry host keeps working with the new Compose/Caddy
+  files. Add optional `warnings_command` (and `stopped_file` if you need a custom path) to
+  `/etc/peekaboo/releases.d/*.toml` from `release.toml.example`; existing configs need no change
+  unless you use those features. `tmpfiles.d.example` only gained comments.
+
+**Release warnings (`requires`) and the deploy gate**
+
+Release archives may now carry a `requires` object from `release pack
+--requires-addon-version` and `--requires-form`. **Older release tools reject archives containing
+`requires`**, so update host tools before a game's CI starts producing them. When an archive
+carries `requires`, `stage`, `stage --apply` and the gate's `deploy` print non-blocking `warnings`
+from `warnings_command`, which runs the v0.3.1 service command `peekaboo release-info --game GAME`
+(inside the Peekaboo container for the Compose install). Without `warnings_command`, or with an
+older Peekaboo service that lacks `release-info`, the check reports `could_not_check_*` warnings;
+archives without `requires` are not checked. It never fails or changes a release. The new gate
+`deploy` verb requires both the updated `release-gate` script and its `--apply` sudoers line
+above.
+
+**Downgrade limits**
+
+- There is no schema migration in v0.3.1, so the service binary can be rolled back to v0.3.0
+  against the same database. The new service features (`release-info`, `server status --wait`,
+  `releases?range=all`) and host-tools commands (`adapter remove`, `release stop`/`start`,
+  `boot`/`shutdown`) disappear with the older binary.
+- v0.3.0 release tools reject the new release config keys `warnings_command` and `stopped_file`
+  as unknown. Remove them from `/etc/peekaboo/releases.d/*.toml` before downgrading host tools.
+- v0.3.0 release tools reject archives containing `requires` (`rejected`, exit `7`). Do not ship
+  such archives until host tools are upgraded again, or pack them without the `--requires-*`
+  flags.
+- Older release tools ignore `<root>/stopped`, so a deliberate `release stop` is not honoured
+  after a downgrade; clear the stop before downgrading or keep v0.3.1 host tools.
+- Disable/remove `peekaboo-release-shutdown@<game>.<server>.service` before downgrading host
+  tools below v0.3.1: the older `peekaboo-ctl` has no `boot`/`shutdown` run verbs, and an older
+  updater will not update or remove the unit.
+- The result JSON added optional fields (`warnings`, `stopped` and `game.stopped*`) and the
+  `stopped` result/reason. Scripts that parse release results should tolerate unknown fields and
+  account for the new outcomes: a successful stop returns result `stopped` (exit `0`), while a
+  stop that cannot drain returns `waiting` with reason `stopped` (exit `4`). Addon downgrade to
+  `0.3.0` is not required for a service rollback in `0.3.x`.
+
 ---
 
 ### Docker Compose automatic updates
@@ -297,7 +409,11 @@ hook files are updated only where the hook is already installed, and its timer i
 an update. A host whose tools predate the backup copy hook needs the installer run again to gain
 it; `/etc/peekaboo-backup-hook.conf` is never overwritten. A changed `peekaboo-ctl` may restart
 `peekaboo-ctl@main.service`; an action in flight is interrupted and recovered by the release tick
-timer. Use `--dry-run` to verify and print changes only. See [docker-host.md](docker-host.md#updating-host-tools).
+timer. v0.3.1 adds `peekaboo-release-shutdown@.service`, the matching `peekaboo-ctl`
+`boot`/`shutdown` run verbs and `/usr/local/lib/peekaboo/deploy/lib/common.sh`; the updater
+installs the unit and binary together but never enables the unit. See §3.5 for the v0.3.1
+checklist (shutdown unit, template files, release gate and `requires`). Use `--dry-run` to verify
+and print changes only. See [docker-host.md](docker-host.md#updating-host-tools).
 
 Unknown keys in `peekaboo.toml` are now rejected instead of ignored, so run
 `peekaboo serve --help` or the service once after editing the config: a typo such as `webhook_urll` fails

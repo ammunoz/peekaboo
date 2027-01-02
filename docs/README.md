@@ -49,7 +49,7 @@ A note on the manifest: it is declarative, not code. See
 - [reference/addon.md](reference/addon.md) — installing the Godot addon from a release zip or the registry, version and commit reporting, supported Godot versions, license and changelog.
 - [reference/api-gdscript.md](reference/api-gdscript.md) — every public `LiveOps` method (server and client), install options, env vars, `status()` keys, signals, thread rules, inert behaviour, Godot version support, C# status.
 - [reference/api-http.md](reference/api-http.md) — admin API (`/api/v1`), auth, roles, screens, module endpoints, commands, operations, errors, audit, SSE.
-- [reference/helper.md](reference/helper.md) — root helper `peekaboo-ctl`, adapter TOML, probe JSON, hold contract, helper socket protocol.
+- [reference/helper.md](reference/helper.md) — root helper `peekaboo-ctl`, adapter add/remove and writable-path refresh, adapter TOML, probe JSON, hold contract, helper socket protocol.
 - [reference/releases.md](reference/releases.md) — deploying a game release with `peekaboo-ctl release`: config, archives, commands, exit codes, systemd units, trigger and adapter.
 - [reference/protocol-notes.md](reference/protocol-notes.md) — additive notes on the game-agent protocol and command delivery.
 - [reference/alerts-releases.md](reference/alerts-releases.md) — alert rules and evaluator, alert webhook, release comparison, backup operations reference.
@@ -104,7 +104,7 @@ the web Operations, Alerts, Releases and command controls. `peekaboo help` lists
 
 ```text
 cmd/peekaboo/        serve, game add, server add, manifest add|check, list-servers, doctor, backup, restore, alerts test-webhook
-cmd/peekaboo-ctl/    root helper: serve, release, adapter add|test, hold set|clear|status, version
+cmd/peekaboo-ctl/    root helper: serve, release, adapter add|remove|test, hold set|clear|status, version
 internal/            config, store, manifest, agentws, ingest, project, aggregate, crash,
                      alerts, admin, audit, ops, commands, backup, hub, model
 addons/peekaboo/     live_ops.gd (class_name LiveOps), core/, modules/, client/, ui/, web/
@@ -122,4 +122,4 @@ docs/                this documentation
 - Dev loopback ports: admin `127.0.0.1:8787`, agent `ws://127.0.0.1:8788/v1/server`, ingest
   `127.0.0.1:8789`. Production uses the same loopback addresses behind Tailscale Serve and Caddy.
 - Godot support: **tested on 4.5+**; 4.2 is best-effort and untested; Godot 3 is unsupported.
-- Protocol `peekaboo.v1`, manifest version `1`, addon version `0.3.0` (see [guides/upgrade.md](guides/upgrade.md) and [addons/peekaboo/CHANGELOG.md](../addons/peekaboo/CHANGELOG.md)).
+- Protocol `peekaboo.v1`, manifest version `1`, addon version `0.3.1` (see [guides/upgrade.md](guides/upgrade.md) and [addons/peekaboo/CHANGELOG.md](../addons/peekaboo/CHANGELOG.md)).

@@ -57,8 +57,8 @@ docker compose pull && docker compose up -d --force-recreate
 
 The default image is `ghcr.io/ammunoz/peekaboo:latest`, and live servers should follow `latest`
 (for example `PEEKABOO_CHANNEL=ghcr.io/ammunoz/peekaboo:latest`). Pin a version instead by
-setting `PEEKABOO_IMAGE=ghcr.io/ammunoz/peekaboo:0.2.0` in `.env` (or
-`PEEKABOO_IMAGE=ghcr.io/ammunoz/peekaboo:0.2` to follow patch releases on that line while it is
+setting `PEEKABOO_IMAGE=ghcr.io/ammunoz/peekaboo:0.3.1` in `.env` (or
+`PEEKABOO_IMAGE=ghcr.io/ammunoz/peekaboo:0.3` to follow patch releases on that line while it is
 the highest full release; pin exact versions on an older maintenance line). `latest`
 and the `X.Y` image tag move only when the highest full release is published, never for a
 pre-release or an older release line. Pre-release tags (for example `v0.2.0-rc1`) publish only
@@ -146,7 +146,7 @@ PEEKABOO_IMAGE=peekaboo:local docker compose up -d
 
 Set `PEEKABOO_IMAGE=peekaboo:local` (in `.env` or on the command line) so Compose uses the
 loaded image instead of pulling the registry image. Do not use the build override on the VPS.
-Alternatively `docker save ghcr.io/ammunoz/peekaboo:0.2.0 | ssh vps docker load` after
+Alternatively `docker save ghcr.io/ammunoz/peekaboo:0.3.1 | ssh vps docker load` after
 `docker pull` to transfer a released image under its registry name.
 
 The published host ports are loopback-only (`127.0.0.1:8788` for game servers, `127.0.0.1:8789`
@@ -197,8 +197,10 @@ read. The host folders stay host-owned and the mounts never include the Docker s
 release files and hold files under `/var/lib/peekaboo-releases` stay on the host for the helper;
 they do not need to be mounted into the service. If the helper is on an older host-tools release
 without the read-only `status` action, the service falls back to a local hold check; when the
-hold folder is not mounted it reports the hold as unknown, not off. Restart the helper after
-adding or changing adapters as described in [docker-host.md](docker-host.md).
+hold folder is not mounted it reports the hold as unknown, not off. `peekaboo-ctl adapter add`
+and `adapter remove` refresh the helper writable paths and reload systemd; the helper restarts
+automatically when active and idle, or warns with the restart command when busy. See
+[docker-host.md](docker-host.md).
 
 With the override enabled and `/var/lib/peekaboo-update/status.json` present, the Overview
 screen shows the last automatic update result. When `/var/lib/peekaboo-update/backup-hook.json`
@@ -390,7 +392,7 @@ the database irreversibly; use it on test servers only.
 
 `deploy/docker/peekaboo-update` is a small updater for the registry image path. It follows
 `PEEKABOO_CHANNEL` in `.env` (for example `ghcr.io/ammunoz/peekaboo:latest`,
-`ghcr.io/ammunoz/peekaboo:edge` or `ghcr.io/ammunoz/peekaboo:0.2.0`) and pins
+`ghcr.io/ammunoz/peekaboo:edge` or `ghcr.io/ammunoz/peekaboo:0.3.1`) and pins
 `PEEKABOO_IMAGE=ghcr.io/ammunoz/peekaboo@sha256:...` in `.env` to the exact digest that came up
 healthy. A manual `docker compose up -d` therefore always starts the last good version, never a
 half-tested one. The updater works without `peekaboo-ctl` (it then records `host_tools.matches` as `null`) and
@@ -455,7 +457,7 @@ is never run twice.
 Inspect the result in `/var/lib/peekaboo-update/status.json` (mode `0644`):
 
 ```json
-{"schema":1,"channel":"ghcr.io/ammunoz/peekaboo:latest","digest":"ghcr.io/ammunoz/peekaboo@sha256:...","previous_digest":"ghcr.io/ammunoz/peekaboo@sha256:...","failed_digest":"","result":"updated","tailscale":"unchanged","host_tools":{"version":"0.2.0","commit":"4f0c2a1b3d5e","matches":true},"finished_at":"2026-12-30T03:00:00Z"}
+{"schema":1,"channel":"ghcr.io/ammunoz/peekaboo:latest","digest":"ghcr.io/ammunoz/peekaboo@sha256:...","previous_digest":"ghcr.io/ammunoz/peekaboo@sha256:...","failed_digest":"","result":"updated","tailscale":"unchanged","host_tools":{"version":"0.3.1","commit":"4f0c2a1b3d5e","matches":true},"finished_at":"2026-12-30T03:00:00Z"}
 ```
 
 `result` is `updated`, `unchanged`, `pinned`, `rolled_back`, `rollback_failed`, `offline` or

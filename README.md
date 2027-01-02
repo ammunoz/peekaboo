@@ -52,7 +52,7 @@ from the [latest release](https://github.com/ammunoz/peekaboo/releases/latest) (
 matching your service), extract it into the project root next to `project.godot`, and import once:
 
 ```sh
-unzip peekaboo-addon-0.3.0.zip -d /path/to/game
+unzip peekaboo-addon-0.3.1.zip -d /path/to/game
 godot --headless --path /path/to/game --import
 ```
 

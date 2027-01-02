@@ -41,6 +41,7 @@ packages; it configures Peekaboo and stops if a prerequisite is missing.
 |---|---|---|
 | `/opt/peekaboo/bin/peekaboo` | root 0755 | service binary |
 | `/opt/peekaboo/bin/peekaboo-ctl` | root 0755 | root helper |
+| `/usr/local/lib/peekaboo/deploy/lib/common.sh` | root 0644 | shared shell rules used by `adapter add/remove` to refresh helper writable paths |
 | `/etc/peekaboo` | root:peekaboo 0750 | configuration directory |
 | `/etc/peekaboo/peekaboo.toml` | root:peekaboo 0640 | service config |
 | `/etc/peekaboo/roles.toml` | root:peekaboo 0640 | role grants, default deny |
@@ -104,7 +105,7 @@ sudo deploy/install.sh \
 ```
 
 What `install.sh` does (idempotent — re-run with the same flags after changing
-units, adapters or binaries):
+units or binaries; adapters are refreshed by `peekaboo-ctl adapter add/remove`):
 
 1. Checks root, required binaries and their SHA-256 sums (when `--sha256` is
    given), that `nft`, `systemctl` and (unless `--skip-caddy` / `--skip-tailscale`)
@@ -124,8 +125,9 @@ units, adapters or binaries):
    `peekaboo-ctl@.service`, and writes
    `/etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf` with
    `/run/peekaboo-ctl` plus every adapter's `hold_file`/`native_lock` directory
-   and `writable_paths` (re-run the installer after adding or changing an
-   adapter so the helper can write its hold/lock and release paths).
+   and `writable_paths`. Later `peekaboo-ctl adapter add`/`remove` calls refresh
+   this drop-in automatically (reload systemd, and restart the helper only when
+   active and idle).
 6. Installs `/etc/nftables.d/peekaboo.nft` and `peekaboo-firewall.service`,
    checks the `.nft` file with `nft -c -f`, then runs `systemctl daemon-reload`,
    `systemctl enable peekaboo-firewall.service` and
@@ -432,17 +434,21 @@ be root-owned, not a symlink, and not group/other writable. The format
 
 ```sh
 sudo peekaboo-ctl adapter add ./example-game.prod.toml
+sudo peekaboo-ctl adapter remove example-game prod
 sudo peekaboo-ctl adapter test example-game prod
 sudo peekaboo-ctl hold status --game example-game --server prod
 ```
 
 `adapter add` validates the file and writes the normalized copy to
-`/etc/peekaboo/adapters.d/`. After adding an adapter or changing its
-`writable_paths`, `hold_file` or `native_lock`, re-run `deploy/install.sh`
-with the new `--bins` so the helper's systemd drop-in
-(`peekaboo-ctl@.service.d/10-readwrite-paths.conf`) grants write access to
-those paths; the helper runs with `ProtectSystem=strict` and can only write
-where its unit allows.
+`/etc/peekaboo/adapters.d/`; `adapter remove GAME SERVER` removes it. Both
+refresh the helper's systemd drop-in
+(`peekaboo-ctl@.service.d/10-readwrite-paths.conf`) when run as root against
+`/etc/peekaboo/adapters.d`, so `writable_paths`, `hold_file` and `native_lock`
+are granted without re-running the installer. The helper runs with
+`ProtectSystem=strict` and can only write where its unit allows. The refresh
+uses `systemctl daemon-reload` and restarts active helper instances only when
+idle; if the helper is busy it prints the `systemctl restart` command to run
+later.
 
 **Hold contract:** the helper creates/removes `hold_file` while holding
 `native_lock` (`flock`). The game's automatic deployer must take the same lock
@@ -768,8 +774,9 @@ sudo deploy/uninstall.sh           # keeps /etc/peekaboo, /var/lib/peekaboo, bac
 sudo deploy/uninstall.sh --purge   # also removes config, data, backups, user/group
 ```
 
-`uninstall.sh` stops/disables the units (including the backup copy hook timer),
-removes the binaries, hook script and units, `/var/lib/peekaboo-update/backup-hook.json`
+`uninstall.sh` stops/disables the units (including the backup copy hook timer), removes the
+installed shared helper rules under `/usr/local/lib/peekaboo/`, removes the binaries, hook script
+and units, `/var/lib/peekaboo-update/backup-hook.json`
 and the hook state folder, tmpfiles, nftables file/table and Caddy fragment (and the
 Caddyfile only if the installer created it), and leaves an existing Caddyfile and
 Tailscale Serve in place; `/etc/peekaboo-backup-hook.conf` is kept unless `--purge` is

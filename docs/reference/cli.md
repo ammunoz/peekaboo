@@ -1,7 +1,7 @@
 # CLI reference: version, server keys, server status and manifest checks
 
-This page documents `peekaboo version`, `peekaboo server add`, `peekaboo server rotate-key`,
-`peekaboo server status` and `peekaboo manifest check`. For the backup and restore commands
+This page documents `peekaboo version`, `peekaboo release-info`, `peekaboo server add`,
+`peekaboo server rotate-key`, `peekaboo server status` and `peekaboo manifest check`. For the backup and restore commands
 see [backups.md](../guides/backups.md); for the manifest format see [manifest.md](manifest.md).
 
 ## `peekaboo version [--json]`
@@ -9,13 +9,13 @@ see [backups.md](../guides/backups.md); for the manifest format see [manifest.md
 Without flags it prints the same single line as before:
 
 ```text
-peekaboo 0.2.0
+peekaboo 0.3.1
 ```
 
 With `--json` it prints one JSON object:
 
 ```json
-{"version":"0.2.0","commit":"abc123def456","database_version":8}
+{"version":"0.3.1","commit":"abc123def456","database_version":8}
 ```
 
 | Field | Meaning |
@@ -25,6 +25,33 @@ With `--json` it prints one JSON object:
 | `database_version` | Highest database migration version embedded in this binary (`PRAGMA user_version` after migrating). |
 
 Use `database_version` to compare two builds before an upgrade.
+
+## `peekaboo release-info`
+
+```text
+peekaboo release-info --game GAME [--json] [--config PATH] [--db PATH]
+```
+
+Reads the database read-only (no migration, snapshot or directory creation) and prints one
+JSON line with the running binary's service version and every feedback form version registered
+for the game:
+
+```json
+{"service_version":"0.3.1","forms":[{"id":"post_match","version":1}]}
+```
+
+`forms` is an array sorted by form id and version, and is `[]` when the game has no registered
+forms (or is not registered yet). `service_version` is the build version shown by `peekaboo
+version`, or `dev` for an untagged build. `--json` is accepted for symmetry; the output is
+always JSON.
+
+This command is what `peekaboo-ctl` calls through a release config's `warnings_command` to
+check a release's `requires` during `release stage`; see
+[releases.md](releases.md#warnings). The database must exist and be readable by the caller.
+The command never changes the database bytes and works while the service is running.
+
+Exit codes: `0` success, `1` the database could not be opened or read, `2` wrong usage or an
+invalid `--game` id (message on stderr, no JSON).
 
 ## `peekaboo server add`
 
@@ -166,7 +193,7 @@ the command prints a short `ready`, `missing`, `conflict` or error line.
 ## `peekaboo server status`
 
 ```text
-peekaboo server status --game GAME --id ID [--json] [--config PATH] [--db PATH]
+peekaboo server status --game GAME --id ID [--json] [--wait DURATION] [--build-id ID] [--config PATH] [--db PATH]
 ```
 
 Shows whether a registered game server is connected to the running Peekaboo service, its
@@ -180,20 +207,31 @@ docker compose exec -T peekaboo peekaboo server status --game my-game --id prod-
 sudo -u peekaboo peekaboo server status --game my-game --id prod-1 --json
 ```
 
+`--wait DURATION` polls every second for up to `DURATION` (for example `60s`). It returns as
+soon as the server is connected with live health and, if `--build-id ID` was given, the live
+connection's reported build matches `ID`. On timeout it prints the last known state and exits
+with the code for that state. `--build-id` without `--wait` is a one-shot filter. A build is
+matched only against a live connection's reply, not the last known `build_id` after a
+disconnect. If a connected server reports a different build, the command exits `3` with
+`status: "connected"`, `connected: true` and the actual `build_id`, and puts the mismatch in
+`message`. A `1` error aborts a wait at once. `Ctrl-C`, `SIGTERM` (or context cancellation) during a wait
+prints no JSON and exits `1`.
+
 ### Exit codes
 
 | Exit | Meaning |
 |---|---|
-| `0` | Connected: the server is connected, hello was received, and health is `starting`, `ok` or `degraded`. |
-| `1` | Could not check: database missing, unreadable or wrong schema version, or the status socket returned an error (permissions, timeout, bad reply). |
-| `2` | Wrong usage: missing `--game` or `--id`, unknown flag or extra argument. Usage errors go to stderr and print no JSON. |
-| `3` | Not connected: the server is not registered, is disconnected, has not sent hello yet, or is unresponsive. |
-| `4` | The status socket is not there (`ENOENT`/`ECONNREFUSED`) or its path is too long: the Peekaboo service is not running. |
+| `0` | Connected: the server is connected, hello was received, health is `starting`, `ok` or `degraded`, and the live build matches `--build-id` when given. |
+| `1` | Could not check: database missing, unreadable or wrong schema version, the status socket returned an error (permissions, timeout, bad reply), or the command was interrupted. |
+| `2` | Wrong usage: missing `--game` or `--id`, unknown flag or extra argument, invalid or non-positive `--wait`, or empty `--build-id`. Usage errors go to stderr and print no JSON. |
+| `3` | Not connected: the server is not registered, is disconnected, has not sent hello yet, or is unresponsive. Also used when the server is connected but its live build does not match `--build-id`. |
+| `4` | The status socket is not there (`ENOENT`/`ECONNREFUSED`) or its path is too long: the Peekaboo service is not running. Also the result at timeout when the service was still not running. |
 
 ### JSON output
 
-With `--json` the command prints one pretty-printed JSON object to stdout, including on exits
-`1`, `3` and `4`. Every field is always present; unknown string fields are `null`, never `""`.
+With `--json` the command prints one pretty-printed JSON object to stdout at the end, including
+on exits `1`, `3` and `4`, except when interrupted (Ctrl-C, `SIGTERM` or context cancellation), which prints
+no JSON. Every field is always present; unknown string fields are `null`, never `""`.
 
 ```json
 {
@@ -221,7 +259,7 @@ With `--json` the command prints one pretty-printed JSON object to stdout, inclu
 | `addon_version` | Last known addon version, or `null`. |
 | `addon_commit` | Last known addon commit, or `null`. |
 | `last_seen_at` | Unix milliseconds, the later of the hub snapshot and the database row, or `null`. |
-| `message` | Empty when connected; names the reason otherwise (for example `server is not registered`, `no hello yet`, `unresponsive`, `service is not running`). |
+| `message` | Empty when connected to the expected build; names the reason otherwise (for example `server is not registered`, `no hello yet`, `unresponsive`, `service is not running`, or the `--build-id` mismatch when a connected server reports another build). |
 
 `build_id`, `game_version`, `addon_version` and `addon_commit` are the **last known** values and
 stay populated with `connected: false` after a disconnect. They are `null` only when the service
@@ -234,6 +272,7 @@ network vanished can stay `connected` until its heartbeat goes stale. `server st
 socket may still look open.
 
 Without `--json` the command prints one short line, such as `connected: build_id abc123 health ok`,
+`connected: build_id old health ok: connected build "old" does not match --build-id "new"`,
 `not connected: no hello yet`, `service not running` or `error: ...`. Error lines
 (`status: "error"` and exit `1`) go to stderr. The output contract is
 [`contracts/server-status.schema.json`](../../contracts/server-status.schema.json).
@@ -241,5 +280,7 @@ Without `--json` the command prints one short line, such as `connected: build_id
 ## `peekaboo-ctl`
 
 The root helper has its own reference in [helper.md](helper.md). Game release deployment with
-`peekaboo-ctl release` is in [releases.md](releases.md); `peekaboo-ctl version [--json]` prints
-`peekaboo-ctl <version> (<commit>)` or `{"version":"...","commit":"..."}`.
+`peekaboo-ctl release` is in [releases.md](releases.md); `peekaboo-ctl release stop` and
+`peekaboo-ctl release start` deliberately stop a game through the release tool or start it again
+(only `release start` clears the stop; every release command reports it). `peekaboo-ctl version
+[--json]` prints `peekaboo-ctl <version> (<commit>)` or `{"version":"...","commit":"..."}`.

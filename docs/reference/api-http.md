@@ -96,7 +96,7 @@ Requires `viewer`.
   "release":{"manifest_hash":"sha256:...","app_version":"1.0.0","build_id":"abc","run_id":"i_...","server_id":"prod","started_at":0},
   "servers":[{
     "server_id":"prod","kind":"dedicated","health":"ok","connected":true,
-    "app_version":"1.0.0","build_id":"abc","addon_version":"0.3.0","addon_commit":"<40-hex>",
+    "app_version":"1.0.0","build_id":"abc","addon_version":"0.3.1","addon_commit":"<40-hex>",
     "manifest_hash":"sha256:...","drift":false,
     "run_id":"i_...","last_seen_at":0,"last_heartbeat":0,"gauges":{"rooms.open":3}
   }],
@@ -143,7 +143,7 @@ Requires `viewer`.
   "capabilities":["core","gauges"],"manifest_capabilities":["rooms","players"],
   "manifest_hash":"sha256:...","current_manifest_hash":"sha256:...","drift":false,
   "run_id":"i_...","app_version":"1.0.0","build_id":"abc",
-  "addon_version":"0.3.0","addon_commit":"<40-hex>",
+  "addon_version":"0.3.1","addon_commit":"<40-hex>",
   "last_seen_at":0,"last_heartbeat":0,"gauges":{"rooms.open":3}
 }]}
 ```
@@ -726,7 +726,7 @@ Nothing game-specific is needed. Response shapes:
 {"status":"missing","backup_hook":{"status":"missing","stale":false}}
 {"status":"ok","result":"updated","digest":"ghcr.io/ammunoz/peekaboo@sha256:...",
  "previous_digest":"ghcr.io/ammunoz/peekaboo@sha256:...","finished_at":"2026-12-30T03:00:00Z",
- "tailscale":"unchanged","host_tools":{"version":"0.2.0","commit":"4f0c2a1b3d5e","matches":true},
+ "tailscale":"unchanged","host_tools":{"version":"0.3.1","commit":"4f0c2a1b3d5e","matches":true},
  "backup_hook":{"status":"ok","result":"delivered","archive":"peekaboo-2026-12-30.db.zst",
   "last_success_at":"2026-12-30T12:00:00Z","finished_at":"2026-12-30T12:00:00Z",
   "stale":false}}
@@ -832,8 +832,10 @@ manifest versions are listed too with `"type":"manifest"`.
 
 #### GET /api/v1/games/{g}/releases?server=&range=
 
-`range` default `30d`, accepts `Nm|Nh|Nd|Nw|all` (max 366d). Raw for ranges within 90 days;
-aggregate (`agg_count`/`agg_hist`) beyond that (`source` is `raw` or `aggregate`).
+`range` default `30d`, accepts `Nm|Nh|Nd|Nw|all` (max 366d). Raw for ranges within the raw
+retention window (default 90 days; `[retention] raw_days`); aggregate (`agg_count`/`agg_hist`)
+beyond that (`source` is `raw` or `aggregate`). `range=all` uses raw while the game's earliest run
+is inside that window, and aggregates once it is older.
 
 ```json
 {"game_id":"g","source":"raw","range":"30d","server":"","releases":[{

@@ -344,9 +344,11 @@ must reach the `peekaboo-ctl` socket.
   (`RESTART`, `ROLLBACK`, `APPLY_PENDING`, `DISCARD_PENDING`, `HOLD_CLEAR` for `force:true`);
   mutating actions require a non-empty `reason` ≤ 200 chars.
 - The helper runs with `ProtectSystem=strict`, `ProtectHome=yes`, a fixed env and locked working
-  directory; after adding an adapter or changing `writable_paths`/`hold_file`/`native_lock`,
-  re-run `deploy/install.sh` so the unit drop-in grants write access. Docker-hosted servers work
-  via fixed `docker` argv; adapter files are root-equivalent configuration.
+  directory; `peekaboo-ctl adapter add` and `adapter remove` refresh the unit drop-in so
+  `writable_paths`/`hold_file`/`native_lock` are granted without re-running the installer. If the
+  refresh warns that the helper was busy, run `systemctl restart peekaboo-ctl@main.service` when
+  no action is running. Docker-hosted servers work via fixed `docker` argv; adapter files are
+  root-equivalent configuration.
 - In the browser UI, `/nav` lists `operations` only for operator/owner on a game with a dedicated
   server that has an adapter file, even when that file fails to load so the screen can show the
   `adapter_untrusted` / `adapter_invalid` reason. Without an adapter file the screen is hidden.

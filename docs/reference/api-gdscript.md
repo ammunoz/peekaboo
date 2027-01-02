@@ -1,4 +1,4 @@
-# `LiveOps` GDScript API (addon `0.3.0`)
+# `LiveOps` GDScript API (addon `0.3.1`)
 
 The addon lives in `addons/peekaboo/` and exposes one static facade, `class_name LiveOps`,
 defined in `addons/peekaboo/live_ops.gd`. Install it by extracting the release zip into the game
@@ -177,7 +177,7 @@ Keys on the **server** node:
 | `url` | String | configured agent URL |
 | `endpoint` | String | `""` |
 | `game_id`, `server_id` | String | configured ids |
-| `addon_version` | String | `"0.3.0"` |
+| `addon_version` | String | `"0.3.1"` |
 | `addon_commit` | String | addon build commit from `core/build_info.gd`; `"dev"` in a working copy or tree archive, hex in a release zip. Sent as optional `hello.addon.commit` |
 | `schema_hash` | String | manifest hash received in `declarations_ok` (empty until ready) |
 | `capabilities` | Dictionary | negotiated wire capabilities `{name: version}` from `hello_ok` (for example `{"core":1,"events":1,"rooms":1,"rooms":…}`) |
@@ -205,7 +205,7 @@ Keys on the **client** node:
 | `url` | String | `""` |
 | `endpoint` | String | configured ingest endpoint |
 | `game_id`, `server_id` | String | game id; server id default `"client"` (changed by `set_server_id`) |
-| `addon_version` | String | `"0.3.0"` |
+| `addon_version` | String | `"0.3.1"` |
 | `addon_commit` | String | addon build commit from `core/build_info.gd` (`"dev"` outside a release zip) |
 | `schema_hash` | String | `""` |
 | `capabilities` | Dictionary | `{}` |
@@ -278,7 +278,7 @@ Nothing here throws or crashes when Peekaboo is not configured; every call has a
 
 | Situation | What happens |
 |---|---|
-| No node installed | Server helpers return immediately. `start_match` still returns an id: `info.match_id` if it is a valid opaque id, else a fresh random `"m_" + hex(8)`. `register_command` returns `ERR_UNAVAILABLE`. `status()` returns `{role:"", configured:false, state:"unconfigured", addon_version:"0.3.0", addon_commit:"dev", game_id:"", server_id:"", schema_hash:"", capabilities:{}, queued:{}, dropped:{total:0}, total_dropped:0, in_flight:0, last_error:"", noops:{}, url:"", endpoint:"", handlers:[], error_filter_dropped:0, error_filter_errors:0, error_malformed:0}` (a release zip reports its commit hash instead of `"dev"`). `first_run_needed()` returns `false`. Client helpers return/do nothing. `node()` returns `null`. |
+| No node installed | Server helpers return immediately. `start_match` still returns an id: `info.match_id` if it is a valid opaque id, else a fresh random `"m_" + hex(8)`. `register_command` returns `ERR_UNAVAILABLE`. `status()` returns `{role:"", configured:false, state:"unconfigured", addon_version:"0.3.1", addon_commit:"dev", game_id:"", server_id:"", schema_hash:"", capabilities:{}, queued:{}, dropped:{total:0}, total_dropped:0, in_flight:0, last_error:"", noops:{}, url:"", endpoint:"", handlers:[], error_filter_dropped:0, error_filter_errors:0, error_malformed:0}` (a release zip reports its commit hash instead of `"dev"`). `first_run_needed()` returns `false`. Client helpers return/do nothing. `node()` returns `null`. |
 | Node installed but not `configured` | Server: state `unconfigured`; module calls see no negotiated capabilities and are counted no-ops in `status().noops` (e.g. `"rooms"`, `"gauges"`); nothing is queued or sent. `register_command` still stores handlers locally and returns `OK`/`ERR_ALREADY_EXISTS` as usual; they are reported at the next `hello`. Client: setup returns before creating consent/queue; all helpers are no-ops (`first_run_needed()` is `false`). |
 | Configured, not yet `ready` (connecting/backoff) | Server module calls are counted no-ops because `has_capability()` requires state `ready`; data is **not** buffered from before readiness except what was explicitly queued after ready. Call `install_server()` early and wait for `status().state == "ready"` before sending if you need the first events. Commands may be registered at any time. |
 | Service did not negotiate a capability | The wire capabilities the addon offers are `core, gauges, events, commands, error_capture, rooms, players, matches, scores, participation, feedback` (version 1). The service answers with the intersection; a call for a non-negotiated capability is a counted no-op (`status().noops[cap]++`). |
@@ -684,7 +684,7 @@ the node as the first argument; use `LiveOps.*` unless you need that boolean.
 - **Godot 3.x**: unsupported (GDScript 2 syntax, typed signals and `WebSocketPeer` usage require
   Godot 4).
 
-`plugin.cfg` version is `0.3.0`; the addon reports `addon_version` and `addon_commit` in `status()`
+`plugin.cfg` version is `0.3.1`; the addon reports `addon_version` and `addon_commit` in `status()`
 and sends both in `hello.addon` (`hello.addon.commit` is optional and additive; older services
 ignore it). The commit is stamped into `core/build_info.gd` by `git archive`; outside a release
 zip it reads as `dev`.

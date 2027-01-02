@@ -14,6 +14,7 @@ install layout. Systemd unit files and the installer are under `deploy/`.
 | `/run/peekaboo-ctl/control.sock` | `root:peekaboo 0660` | helper socket (systemd socket-activated, or created by `peekaboo-ctl serve`) |
 | `/etc/peekaboo/adapters.d/` | `root:root 0755` | adapter registrations, one file per `(game, server)` |
 | `/etc/peekaboo/adapters.d/<game>.<server>.toml` | `root:root 0644` | adapter file; must not be group/other writable |
+| `/usr/local/lib/peekaboo/deploy/lib/common.sh` | `root:root 0644` | shared shell rules used to refresh the helper writable paths |
 | service flags | — | `peekaboo serve --helper-socket /run/peekaboo-ctl/control.sock --adapters-dir /etc/peekaboo/adapters.d` (these are the defaults; pass `--helper-socket ""` to disable the helper) |
 
 The helper checks `SO_PEERCRED` on every connection and only accepts the configured client uid:
@@ -30,6 +31,7 @@ needed, and applying mode `0660`.
 ```text
 peekaboo-ctl serve [--socket PATH] [--adapters-dir DIR] [--allow-uid UID]...
 peekaboo-ctl adapter add FILE [--adapters-dir DIR]
+peekaboo-ctl adapter remove GAME SERVER [--adapters-dir DIR]
 peekaboo-ctl adapter test GAME SERVER [--adapters-dir DIR]
 peekaboo-ctl hold set   --game G --server S [--reason TEXT] [--adapters-dir DIR]
 peekaboo-ctl hold clear --game G --server S [--adapters-dir DIR]
@@ -43,6 +45,14 @@ Defaults: `--adapters-dir /etc/peekaboo/adapters.d`, `--socket /run/peekaboo-ctl
 - `adapter add FILE` validates FILE and atomically writes the normalized TOML to
   `<adapters-dir>/<game_id>.<server_id>.toml`, replacing any existing registration for the same
   ids. It prints a JSON summary including capabilities and normalized action timeouts/flags.
+- `adapter remove GAME SERVER` removes `<adapters-dir>/<game_id>.<server_id>.toml` after checking
+  the registered file with the same trust and name rules as loading an adapter. It prints the same
+  JSON summary shape as `adapter add` for the removed adapter; a missing registration exits 1 and
+  wrong usage exits 2.
+- Both `adapter add` and `adapter remove` include `readwrite_paths_refresh` in their JSON
+  (`skipped`, `unchanged`, `updated`, `deferred` or `warning`) and, when warned or deferred,
+  `readwrite_paths_warning`. On the system adapters directory as root they refresh the helper
+  drop-in; see [Refreshing helper writable paths](#refreshing-helper-writable-paths).
 - `adapter test GAME SERVER` loads the registered adapter and runs **only** its probe, printing
   the parsed probe JSON. It never runs mutating actions.
 - `hold set|clear|status` work directly on the adapter's `hold_file` and `native_lock` without the
@@ -56,6 +66,33 @@ All of the above are testable without root using temp directories and fake adapt
 at test executables (e.g. `/bin/true`, `/bin/echo`, scripts in a temp dir). Ownership checks
 accept root-owned files, or the effective uid when not running as root; as root, adapter files
 must be root-owned.
+
+### Refreshing helper writable paths
+
+After a successful `adapter add` or `adapter remove`, `peekaboo-ctl` refreshes
+`/etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf` only when running as root
+(`euid 0`) and the adapters directory resolves to `/etc/peekaboo/adapters.d`. For any other
+directory or a non-root caller the refresh is skipped (`readwrite_paths_refresh: "skipped"`) with
+no error, so the installers still write the initial drop-in.
+
+The rules are not duplicated in Go: `peekaboo-ctl` sources `deploy/lib/common.sh` through `bash`
+and calls `peekaboo_readwrite_paths <adapters-dir> /run/peekaboo-ctl`. It looks for `common.sh`
+at `$PEEKABOO_COMMON_SH` when set, then `/usr/local/lib/peekaboo/deploy/lib/common.sh`, then
+paths relative to the `peekaboo-ctl` executable directory (`../lib/peekaboo/deploy/lib/common.sh`,
+`../share/lib/common.sh`, `../share/peekaboo/deploy/lib/common.sh` and `../deploy/lib/common.sh`).
+The installers install it to `/usr/local/lib/peekaboo/deploy/lib/common.sh`, and their uninstall
+scripts remove it.
+
+The drop-in is composed as the existing leading comment header (preserved when present)
+followed by `[Service]` and `ReadWritePaths=<paths>`, and is written atomically only when its
+content changed. If unchanged, nothing else runs (`"unchanged"`). If changed, it writes the file
+and runs `systemctl daemon-reload`. It then checks each active `peekaboo-ctl@*.service`: for its
+`MainPID`, `pgrep -P` must show no child processes. It polls every 250 ms for up to 120 s. When
+idle it runs `systemctl try-restart` on the active helper units (`"updated"`). If the helper is
+still busy after 120 s, or `pgrep` is unavailable, it leaves the helper running, prints a warning
+with the manual `systemctl restart ...` command, reports `"deferred"`, and still exits 0. A
+missing `common.sh` or any refresh/systemctl failure is reported as `"warning"` with a stderr
+warning and exit 0; the adapter add/remove itself still succeeds.
 
 ## Adapter TOML
 
@@ -90,7 +127,7 @@ is configured at `[adapter].probe`; `hold_set`/`hold_clear` are built in when bo
 and `native_lock` are set. Unknown keys and unknown action tables are rejected. Missing actions
 simply do not exist (capabilities are `false`; requests naming them are refused).
 
-Validation rules (`adapter add`, helper loads and every load):
+Validation rules (`adapter add`, `adapter remove`, helper loads and every load):
 
 - Adapter file: regular file, not a symlink, at most 256 KiB, owned by root or (when not
   running as root) by the effective uid, not group- or other-writable. When running as root only
@@ -98,7 +135,7 @@ Validation rules (`adapter add`, helper loads and every load):
 - `game_id` matches `^[a-z][a-z0-9-]{1,31}$`; `server_id` matches `^[A-Za-z0-9_-]{1,64}$`.
 - Every `argv` is a non-empty array executed directly with `os/exec` (**no shell**). `argv[0]`
   must be an absolute path to a regular executable that is not group- or world-writable; the
-  helper, `peekaboo-ctl adapter add/test` and CLI tooling also require that it exists on disk.
+  helper, `peekaboo-ctl adapter add/remove/test` and CLI tooling also require that it exists on disk.
   The `peekaboo` service in a container checks only the syntax and adapter-file trust: the host
   command paths are intentionally not present in its filesystem, and the helper checks them
   again before running anything. Other elements are passed as arguments (they may be flags such
