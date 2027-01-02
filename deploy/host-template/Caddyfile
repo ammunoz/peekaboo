@@ -1,12 +1,27 @@
 # Caddy site for the game host template (Caddy 2.11+; the image is pinned in
-# .env.example). The admin API is off. Caddy obtains and renews the TLS
-# certificates (ACME) itself on ports 80 and 443.
+# .env.example). The admin API listens on a Unix socket inside the container
+# (/run/caddy/admin.sock, on a tmpfs) so the config can be reloaded without a
+# restart or dropping players. There is no TCP admin port. Reload is root only:
+#   sudo docker compose ... exec -T caddy caddy reload \
+#     --address unix//run/caddy/admin.sock --config /etc/caddy/Caddyfile
+# Caddy obtains and renews the TLS certificates (ACME) itself on ports 80 and
+# 443.
 #
-# PEEKABOO_TELEMETRY_HOST is the telemetry-only site. GAME_HOST serves the
-# game: same-origin /telemetry, WebSocket upgrades to the game port, and the
-# current release's web/ files from GAME_RELEASES_ROOT/live/web.
+# Optional import files, mounted read-only and comment-only until edited:
+#   /etc/caddy/caddy-global.caddy     inside the global block (global options)
+#   /etc/caddy/caddy-game-site.caddy  inside the GAME_HOST site, after the
+#                                     built-in handlers
+#   /etc/caddy/caddy-extra.caddy      at the top level, last (extra sites)
+#   /etc/caddy/telemetry.caddy        comment-only when PEEKABOO_TELEMETRY_HOST
+#                                     is empty; otherwise Compose imports
+#                                     telemetry-site.caddy (the telemetry-only
+#                                     site) instead
+# GAME_HOST serves the game: same-origin /telemetry, WebSocket upgrades to the
+# game port, and the current release's web/ files from
+# GAME_RELEASES_ROOT/live/web.
 {
-	admin off
+	admin unix//run/caddy/admin.sock
+	import /etc/caddy/caddy-global.caddy
 }
 
 # Same /telemetry limits as deploy/caddy/peekaboo.caddy: 32 KiB body cap,
@@ -52,19 +67,22 @@
 			# header Cross-Origin-Embedder-Policy require-corp
 			file_server
 		}
-	}
-}
 
-# Telemetry on its own hostname.
-{$PEEKABOO_TELEMETRY_HOST} {
-	@telemetry path /telemetry
-	handle @telemetry {
-		import telemetry
+		# Site extensions for GAME_HOST and the staging site.
+		import /etc/caddy/caddy-game-site.caddy
 	}
 }
 
 import game_site {$GAME_HOST} {$GAME_RELEASES_ROOT}/live/web 127.0.0.1:{$GAME_PUBLISH_PORT}
 
+# Telemetry-only site, optional. Compose sets CADDY_TELEMETRY_IMPORT to
+# telemetry-site.caddy when PEEKABOO_TELEMETRY_HOST is set; otherwise the
+# comment-only telemetry.caddy is imported.
+import {$CADDY_TELEMETRY_IMPORT:/etc/caddy/telemetry.caddy}
+
 # Staging site, off by default. Mount staging-disabled.caddy at the default
 # path; docker-compose.staging.yml mounts staging.caddy and sets this variable.
 import {$CADDY_STAGING_IMPORT:/etc/caddy/staging-disabled.caddy}
+
+# Extra sites and snippets, last.
+import /etc/caddy/caddy-extra.caddy

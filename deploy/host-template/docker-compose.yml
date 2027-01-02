@@ -34,10 +34,48 @@ services:
       GAME_HOST: ${GAME_HOST:-}
       GAME_RELEASES_ROOT: ${GAME_RELEASES_ROOT:-}
       GAME_PUBLISH_PORT: ${GAME_PUBLISH_PORT:-9080}
+      # The telemetry-only site is optional: telemetry-site.caddy when
+      # PEEKABOO_TELEMETRY_HOST is set, the comment-only telemetry.caddy
+      # otherwise.
+      CADDY_TELEMETRY_IMPORT: /etc/caddy/telemetry${PEEKABOO_TELEMETRY_HOST:+-site}.caddy
     volumes:
       - type: bind
         source: ./Caddyfile
         target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      # Always mounted extension files, comment-only until edited:
+      # global options, site directives and extra top-level sites.
+      - type: bind
+        source: ./caddy-global.caddy
+        target: /etc/caddy/caddy-global.caddy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./caddy-game-site.caddy
+        target: /etc/caddy/caddy-game-site.caddy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./caddy-extra.caddy
+        target: /etc/caddy/caddy-extra.caddy
+        read_only: true
+        bind:
+          create_host_path: false
+      # Both telemetry imports are mounted; CADDY_TELEMETRY_IMPORT above picks
+      # the telemetry-only site or the comment-only placeholder.
+      - type: bind
+        source: ./telemetry.caddy
+        target: /etc/caddy/telemetry.caddy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./telemetry-site.caddy
+        target: /etc/caddy/telemetry-site.caddy
         read_only: true
         bind:
           create_host_path: false
@@ -60,11 +98,17 @@ services:
       - caddy_config:/config
     tmpfs:
       - /tmp
+      # Holds the admin Unix socket for root-only reloads without a restart;
+      # it is never exposed on TCP.
+      - /run/caddy:rw,noexec,nosuid,nodev
 
   game:
     image: ${GAME_RUNTIME_IMAGE:?set GAME_RUNTIME_IMAGE in .env}
     restart: unless-stopped
     user: "${GAME_UID:-10002}:${GAME_GID:-10002}"
+    # Optional systemd slice created by deploy/install-docker-host.sh
+    # --egress-block. Leave empty to use Docker's default parent cgroup.
+    cgroup_parent: ${GAME_CGROUP_PARENT:-}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -72,7 +116,9 @@ services:
     mem_limit: ${GAME_MEMORY_LIMIT:-512m}
     cpus: ${GAME_CPUS:-1.0}
     stop_signal: SIGTERM
-    # Must be at least GAME_STOP_TIMEOUT plus the entrypoint's post-SIGTERM wait.
+    # Must be at least GAME_STOP_TIMEOUT plus the entrypoint's post-SIGTERM wait
+    # (up to 5s when GAME_STOP_FILE is empty; with a stop file the timeout is
+    # the end of the grace period).
     stop_grace_period: ${GAME_STOP_GRACE_PERIOD:-15s}
     logging: *logging
     networks: [peekaboo]
@@ -95,9 +141,12 @@ services:
       GAME_STOP_FILE: ${GAME_STOP_FILE:-/run/my-game/stop}
       GAME_STOP_TIMEOUT: ${GAME_STOP_TIMEOUT:-8}
     volumes:
-      # release.env supplies GAME_RELEASE_ID. Stage through the release tool first.
+      # release.env supplies GAME_RELEASE_ID once a release is staged. The
+      # default (none) lets Compose parse and Caddy start before the first
+      # release; the game cannot start until a release is staged (this mount
+      # has create_host_path: false and the release tool requires release.env).
       - type: bind
-        source: ${GAME_RELEASES_ROOT:?set GAME_RELEASES_ROOT in .env}/releases/${GAME_RELEASE_ID:?release.env is written by peekaboo-ctl release; stage a release first}/server
+        source: ${GAME_RELEASES_ROOT:?set GAME_RELEASES_ROOT in .env}/releases/${GAME_RELEASE_ID:-none}/server
         target: /game
         read_only: true
         bind:
@@ -139,7 +188,7 @@ services:
       - --match-seconds
       - "${GAME_MATCH_SECONDS:-60}"
       - --build-id
-      - "${GAME_RELEASE_ID:-dev}"
+      - "${GAME_RELEASE_ID:-none}"
     healthcheck:
       # Checks /proc/net for a listening socket on GAME_PORT (IPv4 or IPv6);
       # no connection, curl or nc needed.

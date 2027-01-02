@@ -1,0 +1,9 @@
+# Telemetry on its own hostname. Used when PEEKABOO_TELEMETRY_HOST is set in
+# .env: Compose sets CADDY_TELEMETRY_IMPORT to this file. Leave
+# PEEKABOO_TELEMETRY_HOST empty to serve only the game site's /telemetry.
+{$PEEKABOO_TELEMETRY_HOST} {
+	@telemetry path /telemetry
+	handle @telemetry {
+		import telemetry
+	}
+}

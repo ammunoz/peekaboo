@@ -1,5 +1,8 @@
 # Install as /etc/tmpfiles.d/peekaboo-games.conf (or pass
 # --run-dir /run/my-game --game-user 10002 to deploy/install-docker-host.sh).
+# With --operator alice, install-docker-host.sh writes mode 2750 with group
+# peekaboo-operators instead; edit group and mode to match if you use this
+# example by hand.
 # /run is emptied at boot, so this recreates the game's runtime directory
 # before Docker starts containers. Replace the uid/gid with GAME_UID/GAME_GID.
 d /run/my-game 0755 10002 10002 -

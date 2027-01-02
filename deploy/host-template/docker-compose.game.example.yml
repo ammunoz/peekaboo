@@ -1,0 +1,39 @@
+# Optional game override for the two-file Compose setup.
+# Copy to /opt/game-host/docker-compose.game.yml and edit it for your game.
+# Do not name it docker-compose.override.yml; list it explicitly, base file
+# first and the staging override last:
+#   -f docker-compose.yml -f docker-compose.game.yml
+#   -f docker-compose.yml -f docker-compose.game.yml -f docker-compose.staging.yml
+# In release.toml set:
+#   files = ["docker-compose.yml", "docker-compose.game.yml"]
+#
+# Compose merge behavior:
+# - `command` replaces the base file's example command completely; none of
+#   the base arguments (including --serve, --match-seconds and --build-id) stay.
+# - `environment` merges by key; keys not listed here keep their base values.
+# - `volumes` merge by target; a mount here with the same target replaces the
+#   base entry, other mounts stay. `entrypoint`, healthcheck and the remaining
+#   service settings are inherited from the base file unless set here.
+# Verify the merged result with:
+#   docker compose --env-file .env \
+#     --env-file /var/lib/peekaboo-releases/my-game.prod-1/release.env \
+#     -f docker-compose.yml -f docker-compose.game.yml config
+# Before the first release omit the release.env --env-file; GAME_RELEASE_ID
+# defaults to "none".
+services:
+  game:
+    command:
+      # Replace this with your game's arguments. Godot only hands a game the
+      # arguments after "--"; remove that line for engines that do not accept
+      # it. The base file's example game arguments are not merged in.
+      - /game/${GAME_BINARY:-minimal-game.x86_64}
+      - --
+      - --listen
+      - "${GAME_PORT:-9080}"
+      - --config-file
+      - "${GAME_CONFIG_FILE:-/run/my-game/config.json}"
+    environment:
+      # Example game-specific setting. environment merges by key, so the base
+      # file's environment (PEEKABOO_*, GAME_PORT, status/drain/stop files, ...)
+      # is still present.
+      GAME_CONFIG_FILE: ${GAME_CONFIG_FILE:-/run/my-game/config.json}

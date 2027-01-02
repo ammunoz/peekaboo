@@ -1,0 +1,8 @@
+# Optional extra global Caddy options. Imported inside the global block of
+# /etc/caddy/Caddyfile. Leave this file comment-only for the defaults.
+#
+# Examples:
+#   email admin@example.com
+#   servers {
+#     protocols h1 h2
+#   }

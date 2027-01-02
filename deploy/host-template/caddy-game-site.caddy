@@ -1,0 +1,18 @@
+# Optional extra directives for the GAME_HOST and staging game sites. Imported
+# inside (game_site) after the built-in /telemetry, WebSocket and static
+# handlers. Leave this file comment-only for the defaults.
+#
+# Directives here apply to the site. handle blocks with a matcher run before
+# the catch-all file server, so a "closed for now" page can leave WebSocket
+# upgrades and /telemetry working:
+#
+#   header X-Game-Host yes
+#
+#   @closed {
+#     not header Connection *Upgrade*
+#     not header Upgrade websocket
+#     not path /telemetry
+#   }
+#   handle @closed {
+#     respond "Closed for now" 503
+#   }

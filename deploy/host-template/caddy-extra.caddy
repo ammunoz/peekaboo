@@ -1,0 +1,7 @@
+# Optional extra top-level Caddy sites and snippets. Imported last by
+# /etc/caddy/Caddyfile. Leave this file comment-only for the defaults.
+#
+# Example:
+#   extra.example.com {
+#     respond "hello"
+#   }
