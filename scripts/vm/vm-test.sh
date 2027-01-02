@@ -20,6 +20,8 @@ KILL_ITERATIONS="${VM_TEST_KILL_ITERATIONS:-20}"
 TEMPLATE_FLAG="${VM_TEST_TEMPLATE:-0}"
 DOCKER_FLAG="${VM_TEST_DOCKER:-0}"
 UPDATE_DOCKER_FLAG="${VM_TEST_UPDATE_DOCKER:-0}"
+HOST_FIXES_FLAG="${VM_TEST_HOST_FIXES:-0}"
+CLEAN_DOCKER_FLAG="${VM_TEST_CLEAN_DOCKER:-0}"
 EXAMPLE_ARCHIVE="${VM_TEST_EXAMPLE_ARCHIVE:-}"
 VM_MEM_WAS_SET=0
 [ -z "${VM_TEST_MEM:-}" ] || VM_MEM_WAS_SET=1
@@ -35,6 +37,7 @@ SSH_PID=""
 SSH_PORT=""
 SSH_KEY=""
 SEED_ISO=""
+CLEAN_SEED_ISO=""
 PAYLOAD_ISO=""
 
 usage() {
@@ -50,6 +53,8 @@ Runs the VM release test suite. Environment:
   VM_TEST_TEMPLATE=1             also test the deploy/host-template host (default 0)
   VM_TEST_DOCKER=1               also test Peekaboo itself in Docker Compose (default 0)
   VM_TEST_UPDATE_DOCKER=1        also run scripts/test-update-docker.sh unchanged (default 0)
+  VM_TEST_HOST_FIXES=1           also test installer group, operator and egress features (default 0)
+  VM_TEST_CLEAN_DOCKER=1         also test a Docker-only install on the pristine base image (default 0)
   VM_TEST_EXAMPLE_ARCHIVE=FILE   with VM_TEST_TEMPLATE=1: deploy this real example archive
   VM_TEST_MEM=MB                 guest RAM (default 2048; 3072 optional, 4096 Docker/update)
   VM_TEST_CPUS=N                 guest CPUs (default 2; 4 with an optional phase)
@@ -88,12 +93,14 @@ case "$ALLOW_TCG" in 0 | 1) ;; *) die "VM_TEST_ALLOW_TCG must be 0 or 1" ;; esac
 case "$TEMPLATE_FLAG" in 0 | 1) ;; *) die "VM_TEST_TEMPLATE must be 0 or 1" ;; esac
 case "$DOCKER_FLAG" in 0 | 1) ;; *) die "VM_TEST_DOCKER must be 0 or 1" ;; esac
 case "$UPDATE_DOCKER_FLAG" in 0 | 1) ;; *) die "VM_TEST_UPDATE_DOCKER must be 0 or 1" ;; esac
+case "$HOST_FIXES_FLAG" in 0 | 1) ;; *) die "VM_TEST_HOST_FIXES must be 0 or 1" ;; esac
+case "$CLEAN_DOCKER_FLAG" in 0 | 1) ;; *) die "VM_TEST_CLEAN_DOCKER must be 0 or 1" ;; esac
 if [ -n "$EXAMPLE_ARCHIVE" ]; then
   [ "$TEMPLATE_FLAG" = "1" ] || die "VM_TEST_EXAMPLE_ARCHIVE requires VM_TEST_TEMPLATE=1"
   [ -f "$EXAMPLE_ARCHIVE" ] || die "VM_TEST_EXAMPLE_ARCHIVE is not a readable file: $EXAMPLE_ARCHIVE"
 fi
 OPTIONAL_PHASE=0
-if [ "$TEMPLATE_FLAG" = "1" ] || [ "$DOCKER_FLAG" = "1" ] || [ "$UPDATE_DOCKER_FLAG" = "1" ]; then
+if [ "$TEMPLATE_FLAG" = "1" ] || [ "$DOCKER_FLAG" = "1" ] || [ "$UPDATE_DOCKER_FLAG" = "1" ] || [ "$HOST_FIXES_FLAG" = "1" ] || [ "$CLEAN_DOCKER_FLAG" = "1" ]; then
   OPTIONAL_PHASE=1
 fi
 if [ "$OPTIONAL_PHASE" = "1" ]; then
@@ -112,6 +119,9 @@ if [ -n "$EXAMPLE_ARCHIVE" ] && [ "$DISK_GIB" -lt 8 ]; then
   DISK_GIB=8
 fi
 if [ "$TEMPLATE_FLAG" = "1" ] && [ "$DISK_GIB" -lt 6 ]; then
+  DISK_GIB=6
+fi
+if [ "$CLEAN_DOCKER_FLAG" = "1" ] && [ "$DISK_GIB" -lt 6 ]; then
   DISK_GIB=6
 fi
 [[ "$KILL_ITERATIONS" =~ ^[0-9]+$ ]] || die "VM_TEST_KILL_ITERATIONS must be a non-negative integer"
@@ -186,6 +196,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/peekaboo-vm-test.XXXXXX")"
 readonly WORK
 SSH_KEY="$WORK/id_ed25519"
 SEED_ISO="$WORK/seed.iso"
+CLEAN_SEED_ISO="$WORK/clean-seed.iso"
 PAYLOAD_ISO="$WORK/payload.iso"
 
 stop_qemu() {
@@ -212,7 +223,7 @@ cleanup() {
   stop_qemu
   if [ "$rc" -ne 0 ] && [ -n "$WORK" ] && [ -d "$WORK" ]; then
     echo "[vm-test] ---- failure diagnostics ----" >&2
-    for f in "$WORK/serial.log" "$WORK/guest-setup.log" "$WORK/guest-tests.log" "$WORK/guest-journal.log" "$WORK/apply.log"; do
+    for f in "$WORK/serial.log" "$WORK/serial-clean-docker-setup.log" "$WORK/guest-setup.log" "$WORK/clean-docker-setup.log" "$WORK/guest-tests.log" "$WORK/guest-journal.log" "$WORK/apply.log"; do
       if [ -f "$f" ]; then
         echo "[vm-test] --- $f (tail) ---" >&2
         tail -n 80 "$f" >&2 || true
@@ -476,19 +487,28 @@ with tarfile.open(out, "w") as tar:
 PY
 
 ssh-keygen -q -t ed25519 -N '' -f "$SSH_KEY"
-python3 - "$SSH_KEY.pub" "$REPO/scripts/vm/cloud-init/user-data.tmpl" "$WORK/user-data" <<'PY'
+render_user_data() {
+  local template="$1" target="$2"
+  python3 - "$SSH_KEY.pub" "$template" "$target" <<'PY'
 import pathlib
 import sys
 
 pubkey = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
-template = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+template_path = pathlib.Path(sys.argv[2])
+template = template_path.read_text(encoding="utf-8")
 target = pathlib.Path(sys.argv[3])
 if template.count("__SSH_PUBKEY__") != 1:
-    raise SystemExit("user-data.tmpl must contain exactly one __SSH_PUBKEY__ placeholder")
+    raise SystemExit(f"{template_path.name} must contain exactly one __SSH_PUBKEY__ placeholder")
 target.write_text(template.replace("__SSH_PUBKEY__", pubkey), encoding="utf-8")
 PY
+}
+render_user_data "$REPO/scripts/vm/cloud-init/user-data.tmpl" "$WORK/user-data"
 cp "$REPO/scripts/vm/cloud-init/meta-data" "$WORK/meta-data"
 cloud-localds "$SEED_ISO" "$WORK/user-data" "$WORK/meta-data"
+if [ "$CLEAN_DOCKER_FLAG" = "1" ]; then
+  render_user_data "$REPO/scripts/vm/cloud-init/clean-user-data.tmpl" "$WORK/clean-user-data"
+  cloud-localds "$CLEAN_SEED_ISO" "$WORK/clean-user-data" "$WORK/meta-data"
+fi
 genisoimage -quiet -R -J -V PEEKABOO_PAYLOAD -o "$PAYLOAD_ISO" "$WORK/payload"
 
 qemu-img create -f qcow2 -F qcow2 -b "$CACHE_IMAGE" "$WORK/overlay.qcow2" >/dev/null
@@ -613,8 +633,15 @@ if [ "$TEMPLATE_FLAG" = "1" ]; then
   fi
   log "template setup complete; running template tests"
   run_template_script phase1 "phase1" || exit 1
-  reboot_guest "template" || die "VM did not come back after template reboot"
+  # Reboot during a match three times; each reboot must record the server run
+  # as stopped/clean and the game and tick timer must bring it back.
+  reboot_guest "template-reboot-1" || die "VM did not come back after template reboot 1"
   run_template_script post-reboot "post-reboot" || exit 1
+  for reboot_i in 2 3; do
+    run_template_script prepare-reboot "prepare-reboot-${reboot_i}" || exit 1
+    reboot_guest "template-reboot-${reboot_i}" || die "VM did not come back after template reboot ${reboot_i}"
+    run_template_script verify-reboot "verify-reboot-${reboot_i}" || exit 1
+  done
   if [ -n "$EXAMPLE_ARCHIVE" ]; then
     log "running the real example archive checks after the template tests"
     run_script "/opt/peekaboo-vm/example-tests.sh" "" "example" || exit 1
@@ -671,6 +698,66 @@ if [ "$UPDATE_DOCKER_FLAG" = "1" ]; then
     rm -f -- "$PHASE_OVERLAY"
   fi
   log "updater Docker phase passed"
+fi
+
+if [ "$HOST_FIXES_FLAG" = "1" ]; then
+  log "starting the installer host-fixes phase on a fresh overlay"
+  PHASE_OVERLAY="$(clone_base_overlay host-fixes)"
+  start_qemu "$PHASE_OVERLAY" "$WORK/serial-host-fixes-setup.log"
+  if ! wait_ssh 180 "systemctl is-active --quiet docker && test -x /usr/local/bin/peekaboo-ctl" "host-fixes setup boot"; then
+    die "host-fixes setup boot failed"
+  fi
+  if ! ssh_cmd "/opt/peekaboo-vm/host-fixes-setup.sh" >"$WORK/host-fixes-setup.log" 2>&1; then
+    echo "[vm-test] FAIL: host-fixes setup failed" >&2
+    tail -n 120 "$WORK/host-fixes-setup.log" >&2 || true
+    guest_logs "host-fixes-setup"
+    die "host-fixes setup failed"
+  fi
+  log "host-fixes setup complete; running installer host-fixes tests"
+  run_script "/opt/peekaboo-vm/host-fixes-tests.sh" "phase1" "host-fixes-phase1" || exit 1
+  reboot_guest "host-fixes" || die "VM did not come back after host-fixes reboot"
+  run_script "/opt/peekaboo-vm/host-fixes-tests.sh" "post-reboot" "host-fixes-post-reboot" || exit 1
+  stop_qemu
+  if [ "$KEEP" != "1" ]; then
+    rm -f -- "$PHASE_OVERLAY"
+  fi
+  log "installer host-fixes phase passed"
+fi
+
+if [ "$CLEAN_DOCKER_FLAG" = "1" ]; then
+  log "starting the clean Docker-only install phase on the pristine base image"
+  CLEAN_OVERLAY="$WORK/clean-docker.qcow2"
+  rm -f -- "$CLEAN_OVERLAY"
+  qemu-img create -f qcow2 -F qcow2 -b "$CACHE_IMAGE" "$CLEAN_OVERLAY" >/dev/null
+  if [ "$DISK_GIB" -gt 0 ]; then
+    virtual_bytes="$(qemu-img info --output=json "$CLEAN_OVERLAY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])')"
+    wanted_bytes=$((DISK_GIB * 1024 * 1024 * 1024))
+    if [ "$virtual_bytes" -lt "$wanted_bytes" ]; then
+      log "growing the clean overlay virtual disk to ${DISK_GIB} GiB"
+      qemu-img resize "$CLEAN_OVERLAY" "${DISK_GIB}G" >/dev/null
+    fi
+  fi
+  SEED_ISO="$CLEAN_SEED_ISO"
+  start_qemu "$CLEAN_OVERLAY" "$WORK/serial-clean-docker-setup.log"
+  if ! wait_ssh 300 "test -f /run/peekaboo-vm-ready" "clean Docker setup"; then
+    die "clean Docker setup did not finish; see serial log"
+  fi
+  ssh_cmd "cat /run/peekaboo-vm-setup.rc" >"$WORK/clean-docker-setup.rc" 2>/dev/null || true
+  if [ "$(cat "$WORK/clean-docker-setup.rc" 2>/dev/null || true)" != "0" ]; then
+    ssh_cmd "cat /var/log/peekaboo-vm-setup.log 2>/dev/null || true" >"$WORK/clean-docker-setup.log" 2>/dev/null || true
+    cat "$WORK/clean-docker-setup.log" >&2 2>/dev/null || true
+    die "clean Docker setup failed (exit $(cat "$WORK/clean-docker-setup.rc" 2>/dev/null || echo '?')); Docker's official Debian repository needs outbound network"
+  fi
+  cp -f -- "$WORK/serial-clean-docker-setup.log" "$WORK/serial-last.log" || true
+  log "clean Docker setup complete; running clean Docker tests"
+  run_script "/opt/peekaboo-vm/clean-docker-tests.sh" "phase1" "clean-docker-phase1" || exit 1
+  reboot_guest "clean-docker" || die "VM did not come back after clean Docker reboot"
+  run_script "/opt/peekaboo-vm/clean-docker-tests.sh" "post-reboot" "clean-docker-post-reboot" || exit 1
+  stop_qemu
+  if [ "$KEEP" != "1" ]; then
+    rm -f -- "$CLEAN_OVERLAY"
+  fi
+  log "clean Docker-only install phase passed"
 fi
 
 log "all VM tests passed in $((SECONDS - START_TIME))s"

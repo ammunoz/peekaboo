@@ -15,60 +15,10 @@ DB_DIR="/var/lib/peekaboo"
 CONFIG="/etc/peekaboo/peekaboo-vm.toml"
 
 log() { printf '[vm-setup] %s\n' "$*"; }
+# shellcheck source=scripts/vm/guest/install-docker.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/install-docker.sh"
 
-export DEBIAN_FRONTEND=noninteractive
-
-log "installing base packages and Docker from the official Debian repository"
-if ! apt-get update; then
-  echo "[vm-setup] ERROR: apt-get update failed; outbound network is required" >&2
-  exit 1
-fi
-if ! apt-get install -y --no-install-recommends ca-certificates curl gnupg jq python3; then
-  echo "[vm-setup] ERROR: could not install base packages" >&2
-  exit 1
-fi
-install -m 0755 -d /etc/apt/keyrings
-if ! curl -fsSL --retry 3 https://download.docker.com/linux/debian/gpg \
-  -o /etc/apt/keyrings/docker.asc; then
-  echo "[vm-setup] ERROR: could not download Docker's official apt signing key from download.docker.com; outbound network is required" >&2
-  exit 1
-fi
-chmod a+r /etc/apt/keyrings/docker.asc
-VERSION_CODENAME="$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release | head -n 1)"
-if [ -z "$VERSION_CODENAME" ]; then
-  echo "[vm-setup] ERROR: could not determine Debian codename from /etc/os-release" >&2
-  exit 1
-fi
-if ! printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian %s stable\n' \
-  "$(dpkg --print-architecture)" "${VERSION_CODENAME}" \
-  >/etc/apt/sources.list.d/docker.list; then
-  echo "[vm-setup] ERROR: could not write Docker's apt source list" >&2
-  exit 1
-fi
-if ! apt-get update; then
-  echo "[vm-setup] ERROR: apt-get update failed for Docker's official Debian repository; outbound network is required" >&2
-  exit 1
-fi
-if ! apt-get install -y --no-install-recommends \
-  docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; then
-  echo "[vm-setup] ERROR: could not install Docker Engine from Docker's official Debian repository" >&2
-  exit 1
-fi
-
-if ! systemctl enable --now docker; then
-  echo "[vm-setup] ERROR: Docker failed to start; outbound network and Docker's official apt repository are required" >&2
-  exit 1
-fi
-for _ in $(seq 1 60); do
-  if docker info >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
-if ! docker info >/dev/null 2>&1; then
-  echo "[vm-setup] ERROR: Docker is not usable after installation" >&2
-  exit 1
-fi
+install_docker_from_official_repo vm-setup
 
 log "copying guest scripts and release fixtures"
 rm -rf "$VM_DIR"
@@ -180,13 +130,10 @@ EOF
 printf '# Compose environment for the VM game host (release id comes from release.env).\n' >/opt/game-host/.env
 chmod 0644 /opt/game-host/docker-compose.yml /opt/game-host/.env
 
-log "registering the release adapter and refreshing helper writable paths"
+log "registering the release adapter (adapter add refreshes helper writable paths)"
 /usr/local/bin/peekaboo-ctl release adapter --game "$GAME" --server "$SERVER" >/tmp/vm-adapter.toml
 /usr/local/bin/peekaboo-ctl adapter add /tmp/vm-adapter.toml >/dev/null
 rm -f /tmp/vm-adapter.toml
-"$PAYLOAD/deploy/install-docker-host.sh" \
-  --binary "$PAYLOAD/bin/peekaboo-ctl" \
-  --yes --helper-user "$HELPER_UID" --game-user "$GAME_UID" --run-dir /run/minimal-game >/dev/null
 if ! grep -q "/var/lib/peekaboo-releases/minimal-game.prod-1" \
   /etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf; then
   echo "[vm-setup] ERROR: helper ReadWritePaths lacks the release root" >&2

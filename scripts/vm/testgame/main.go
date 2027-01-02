@@ -245,7 +245,8 @@ func startAgent(opts agentOptions) *agentClient {
 
 var envelopeSeq atomic.Uint64
 
-func connectAgent(ctx context.Context, opts agentOptions) error {
+func connectAgent(runCtx context.Context, opts agentOptions) error {
+	ctx := runCtx
 	keyData, err := os.ReadFile(opts.keyFile)
 	if err != nil {
 		return fmt.Errorf("read key file: %w", err)
@@ -386,6 +387,13 @@ func connectAgent(ctx context.Context, opts agentOptions) error {
 		return fmt.Errorf("expected declarations_ok, got %s", env.Type)
 	}
 
+	// Use a connection context that outlives cancellation of runCtx so the
+	// WebSocket library does not close the connection when agent.Close cancels
+	// the run context, before the read loop and goodbye can finish.
+	connCtx, cancelConn := context.WithCancel(context.Background())
+	defer cancelConn()
+	ctx = connCtx
+
 	heartbeatMS := welcome.HeartbeatMS
 	if heartbeatMS <= 0 {
 		heartbeatMS = 1000
@@ -423,14 +431,16 @@ func connectAgent(ctx context.Context, opts agentOptions) error {
 		wctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		_ = ws.Write(wctx, websocket.MessageText, data)
-		_ = ws.Close(websocket.StatusNormalClosure, "shutdown")
+		// The goodbye envelope already tells Peekaboo the run stopped cleanly;
+		// skip the close handshake, which would block behind an active Read.
+		_ = ws.CloseNow()
 	}
 	seq := int64(0)
 	for {
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			goodbye()
-			return ctx.Err()
+			return runCtx.Err()
 		case err := <-readErr:
 			return err
 		case <-ticker.C:

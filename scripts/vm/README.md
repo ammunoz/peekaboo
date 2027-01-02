@@ -89,9 +89,11 @@ under `/opt/game-host` as `my-game`/`prod-1` and `guest/template-tests.sh` check
   game keeps running, and it reconnects when Peekaboo returns
 - staging is turned on per the guide with a second Compose project on its own release root,
   port and run folder, serves its own page isolated from production, then is turned off
-- reboot with the same overlay: tmpfiles recreates `/run/my-game`, Peekaboo, the helper socket,
-  Docker, the relay, the tick timer, production and staging games and Caddy return, and the
-  production page, WebSocket build id and Peekaboo connection work again without manual steps
+- reboot during a match three times with the same overlay: each reboot records the server run
+  as `stopped` with `clean=1`, the boot verb removes the shutdown flag, tmpfiles recreates
+  `/run/my-game`, Peekaboo, the helper socket, Docker, the relay, the tick timer, production
+  and staging games and Caddy return, and the production page, WebSocket build id and Peekaboo
+  connection work again without manual steps
 
 Allowed substitutions in the guest template copy, and nothing else in the template files:
 
@@ -112,8 +114,9 @@ Allowed substitutions in the guest template copy, and nothing else in the templa
 
 Peekaboo runs as a native service in this phase. That service listens on loopback only, which a
 game container cannot reach, so the guest runs a small `agent-relay.py` unit that forwards the
-Docker bridge gateway's port `18788` to `127.0.0.1:8788`. Real hosts run Peekaboo in Docker for
-games in Docker.
+Docker bridge gateway's port `18788` to `127.0.0.1:8788`. It is ordered to stop after
+`peekaboo-release-shutdown@my-game.prod-1.service` so the game's goodbye still reaches Peekaboo
+during a reboot. Real hosts run Peekaboo in Docker for games in Docker.
 
 ### Real example archive (`VM_TEST_TEMPLATE=1` and `VM_TEST_EXAMPLE_ARCHIVE=FILE`)
 
@@ -167,6 +170,28 @@ service to free loopback ports 8788/8789, checks the tracked source payload at
 The optional source payload includes `Dockerfile` inputs, the root Compose files, updater helpers
 and the test script, all copied from `git ls-files`.
 
+### Installer host-fixes phase (`VM_TEST_HOST_FIXES=1`)
+
+Runs on its own clone of the default-suite overlay. It installs the Docker-host tools with a
+fresh helper gid and game uid, `--operator game-operator` and `--egress-block`, then checks that
+`peekaboo-helper` was created, the operator can read a `0640` status file but not the key or
+helper socket, the run folder is `2750` with group `peekaboo-operators`, and the egress slice
+allows loopback while blocking internet, before and after a reboot.
+
+### Clean Docker-only phase (`VM_TEST_CLEAN_DOCKER=1`)
+
+Runs on a fresh overlay of the pinned pristine Debian base image, not on the default-suite
+overlay, with its own minimal cloud-init seed (`scripts/vm/cloud-init/clean-user-data.tmpl`).
+The guest setup only installs Docker from Docker's official Debian repository and copies the
+guest scripts, deploy assets and binaries to `/opt/peekaboo-vm`; it creates no Peekaboo group
+or user. `guest/clean-docker-tests.sh` first asserts the guest has no group with gid `10001`,
+no passwd entry with uid `10001`, and no `peekaboo` or `peekaboo-helper` group or user, then
+runs `deploy/install-docker-host.sh --binary ... --yes` with the default helper gid `10001`
+and game uid `10002`. It checks that `peekaboo-helper` was created with gid `10001`, no
+`peekaboo` group or user was created, the helper socket is active with mode `0660` and group
+`10001`, `--check` exits 0, and the installer state records `HELPER_GROUP_CREATED`. After a
+reboot it checks the socket and group persist and `--check` still exits 0.
+
 ## Options
 
 | Environment | Meaning |
@@ -180,14 +205,17 @@ and the test script, all copied from `git ls-files`.
 | `VM_TEST_EXAMPLE_ARCHIVE=FILE` | with `VM_TEST_TEMPLATE=1`: deploy this real example archive after the template checks |
 | `VM_TEST_DOCKER=1` | also run the Docker Peekaboo + helper phase (default `0`) |
 | `VM_TEST_UPDATE_DOCKER=1` | also run `scripts/test-update-docker.sh` unchanged (default `0`) |
+| `VM_TEST_HOST_FIXES=1` | also run the installer group, operator and egress phase (default `0`) |
+| `VM_TEST_CLEAN_DOCKER=1` | also run the clean Docker-only install phase on the pristine base image (default `0`) |
 | `VM_TEST_MEM=MB` | guest memory (default `2048`; `3072` optional, `4096` with Docker/update) |
 | `VM_TEST_CPUS=N` | guest CPUs (default `2`; `4` with an optional phase) |
 | `VM_TEST_SSH_PORT=PORT` | fixed loopback SSH forward port; default picks a free port per boot |
 
-Each optional phase runs on a fresh qcow2 clone of the default-suite overlay and resizes the
-overlay virtual disk as needed (6 GiB template, 8 GiB with an example archive, 12 GiB for the
-Docker and updater phases), keeping the phases independently selectable and combinable. The
-phases run one VM at a time.
+Each optional phase runs on a fresh qcow2 clone and resizes the overlay virtual disk as needed
+(6 GiB template and clean Docker, 8 GiB with an example archive, 12 GiB for the Docker and
+updater phases), keeping the phases independently selectable and combinable. Except for the
+clean Docker phase, which boots a fresh overlay of the pristine cache image, they clone the
+default-suite overlay. The phases run one VM at a time.
 
 On failure, the latest serial console and guest test logs are printed. With
 `VM_TEST_KEEP=1` the work directory and per-iteration serial logs are kept.

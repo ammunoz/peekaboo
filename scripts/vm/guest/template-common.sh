@@ -87,19 +87,23 @@ copy_template_files() {
     /etc/peekaboo/releases.d/my-game.prod-1.toml
 
   common_log "adding tls internal to the guest Caddyfile copy and test hostnames to /etc/hosts"
-  python3 - "$HOST_DIR/Caddyfile" <<'PY'
+  python3 - "$HOST_DIR/Caddyfile" "$HOST_DIR/telemetry-site.caddy" <<'PY'
 import pathlib
 import sys
 
 path = pathlib.Path(sys.argv[1])
+tel = pathlib.Path(sys.argv[2])
 text = path.read_text(encoding="utf-8")
 needle_game = "(game_site) {\n\t{args[0]} {\n"
-needle_tel = "{$PEEKABOO_TELEMETRY_HOST} {\n"
-if text.count(needle_game) != 1 or text.count(needle_tel) != 1:
-    raise SystemExit("template Caddyfile site blocks not found")
+if text.count(needle_game) != 1:
+    raise SystemExit("template Caddyfile game site block not found")
 text = text.replace(needle_game, needle_game + "\t\ttls internal\n", 1)
-text = text.replace(needle_tel, needle_tel + "\t\ttls internal\n", 1)
 path.write_text(text, encoding="utf-8")
+tel_text = tel.read_text(encoding="utf-8")
+needle_tel = "{$PEEKABOO_TELEMETRY_HOST} {\n"
+if tel_text.count(needle_tel) != 1:
+    raise SystemExit("template telemetry site block not found")
+tel.write_text(tel_text.replace(needle_tel, needle_tel + "\t\ttls internal\n", 1), encoding="utf-8")
 PY
   if ! grep -q 'game.example.com' /etc/hosts; then
     printf '127.0.0.1 game.example.com telemetry.example.com staging.example.com\n' >>/etc/hosts

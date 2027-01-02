@@ -1,0 +1,12 @@
+#cloud-config
+hostname: peekaboo-vm-clean
+manage_etc_hosts: true
+users:
+  - name: root
+    lock_passwd: false
+    ssh_authorized_keys:
+      - __SSH_PUBKEY__
+disable_root: false
+ssh_pwauth: false
+runcmd:
+  - [ sh, -c, "mkdir -p /mnt/payload && mount -o ro LABEL=PEEKABOO_PAYLOAD /mnt/payload && /mnt/payload/guest/clean-docker-setup.sh >/var/log/peekaboo-vm-setup.log 2>&1; echo $? >/run/peekaboo-vm-setup.rc; touch /run/peekaboo-vm-ready" ]

@@ -35,6 +35,8 @@ cat >/etc/systemd/system/peekaboo-vm-agent-relay.service <<UNIT
 Description=Peekaboo VM agent relay for the shared Docker network
 After=network.target docker.service
 Requires=docker.service
+# Stop after the game shutdown unit so the game's goodbye still reaches Peekaboo.
+Before=peekaboo-release-shutdown@my-game.prod-1.service
 
 [Service]
 ExecStart=/usr/bin/python3 $VM_DIR/agent-relay.py --listen ${GATEWAY}:18788 --target 127.0.0.1:8788
@@ -107,15 +109,14 @@ install -m 0640 -o root -g "$GAME_UID" "$DB_DIR/my-game.prod-1.key.json" "$KEY_F
 rm -f "$DB_DIR/my-game.prod-1.key.json"
 
 install_release_adapter "$GAME" "$SERVER"
-# The adapter's writable paths must be visible to the helper's ReadWritePaths.
-"$INSTALLER" --binary "$CTL_BIN" --yes --helper-user 10001 \
-  --game-user "$GAME_UID" --run-dir /run/my-game >/dev/null
+# adapter add refreshes the helper's ReadWritePaths drop-in without a second installer run.
 if ! grep -q '/var/lib/peekaboo-releases/my-game.prod-1' \
   /etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf; then
   echo "[$LOG_TAG] ERROR: helper ReadWritePaths lacks the release root" >&2
   exit 1
 fi
 systemctl enable --now peekaboo-release-tick@my-game.prod-1.timer
+systemctl enable --now peekaboo-release-shutdown@my-game.prod-1.service
 install_release_gate
 
 log "template setup complete"

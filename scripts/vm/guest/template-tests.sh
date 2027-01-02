@@ -119,6 +119,89 @@ rel_json() {
   fi
 }
 
+db_active_server_run_id() {
+  python3 - "$DB_DIR/peekaboo.db" "$GAME" "$SERVER" <<'PY'
+import sqlite3
+import sys
+
+path, game, server = sys.argv[1:4]
+conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+row = conn.execute(
+    "SELECT run_id FROM runs WHERE game_id = ? AND server_id = ? AND kind = 'server' "
+    "AND ended_at IS NULL ORDER BY started_at DESC, run_id DESC LIMIT 1",
+    (game, server),
+).fetchone()
+print(row[0] if row else "")
+conn.close()
+PY
+}
+
+db_run_end_state() {
+  python3 - "$DB_DIR/peekaboo.db" "$1" <<'PY'
+import sqlite3
+import sys
+
+path, run_id = sys.argv[1:3]
+if not run_id:
+    raise SystemExit(0)
+conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+row = conn.execute(
+    "SELECT end_reason, clean FROM runs WHERE run_id = ? AND kind = 'server' "
+    "ORDER BY started_at DESC, run_id DESC LIMIT 1",
+    (run_id,),
+).fetchone()
+if row:
+    print(f"{row[0]} {row[1]}")
+conn.close()
+PY
+}
+
+record_reboot_run_id() {
+  local desc="$1" deadline run_id
+  deadline=$((SECONDS + 30))
+  run_id=""
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    run_id="$(db_active_server_run_id 2>/dev/null || true)"
+    if [ -n "$run_id" ]; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -n "$run_id" ]; then
+    pass "$desc: recorded running server run $run_id"
+  else
+    fail "$desc: no active server run in the database"
+  fi
+  printf '%s\n' "$run_id" >"$VM_DIR/template-reboot-run"
+}
+
+assert_reboot_run_clean() {
+  local desc="$1" run_id deadline state reason clean
+  run_id="$(cat "$VM_DIR/template-reboot-run" 2>/dev/null || true)"
+  if [ -z "$run_id" ]; then
+    fail "$desc: no pre-reboot run id recorded"
+    return 0
+  fi
+  deadline=$((SECONDS + 30))
+  state=""
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    state="$(db_run_end_state "$run_id" 2>/dev/null || true)"
+    if [ -n "$state" ]; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -n "$state" ]; then
+    reason="${state%% *}"
+    clean="${state#* }"
+  else
+    reason=""
+    clean=""
+  fi
+  check_eq "$reason" "stopped" "$desc: server run recorded end_reason stopped"
+  check_eq "$clean" "1" "$desc: server run recorded clean=1"
+}
+
 state_current() {
   jq -r '.current.id // empty' "$ROOT/state.json" 2>/dev/null || true
 }
@@ -653,6 +736,8 @@ EOF
   rm -f "$MODE"
   systemctl start peekaboo-release-tick@my-game.prod-1.timer
   wait_status "$STATUS" '.schema == 1 and .active_matches == 1' 30 "game runs a match before reboot"
+  wait_game_connected "$SERVER" "$RELEASE_A" 30 "game connected before reboot"
+  record_reboot_run_id "before reboot"
   printf '%s\n' "$RELEASE_A" >"$VM_DIR/template-expected-current"
   printf '%s\n' "$RELEASE_C" >"$VM_DIR/template-expected-staging"
   sync
@@ -679,6 +764,8 @@ post_reboot() {
   check_true "Docker active after reboot" systemctl is-active --quiet docker
   check_true "agent relay active after reboot" systemctl is-active --quiet peekaboo-vm-agent-relay.service
   check_true "release tick timer active after reboot" systemctl is-active --quiet peekaboo-release-tick@my-game.prod-1.timer
+  check_true "release shutdown unit active after reboot" systemctl is-active --quiet peekaboo-release-shutdown@my-game.prod-1.service
+  check_true "shutdown flag removed at boot" test ! -e /run/peekaboo-release/my-game.prod-1.shutdown
   wait_container_release "$ROOT" "$HOST" game-host "$expected_a" 90 "production container A returns after reboot"
   wait_current "$ROOT" "$expected_a" 60 "production state returns to A after reboot"
   assert_release_files "$ROOT" "$expected_a" "post-reboot production release"
@@ -687,6 +774,7 @@ post_reboot() {
   wait_page_contains "https://game.example.com/" "release A" 15 "production page shows release A after reboot"
   wait_ws_build "wss://game.example.com/ws" "$expected_a" 30 "WebSocket build id A returns after reboot"
   wait_game_connected "$SERVER" "$expected_a" 40 "game reconnects to Peekaboo after reboot"
+  assert_reboot_run_clean "reboot 1"
   wait_container_release "$STAGING_ROOT" "$STAGING_HOST" game-staging "$expected_c" 90 "staging container C returns after reboot"
   check_true "staging site stays off after reboot" sh -c \
     "! curl -sk --max-time 5 https://staging.example.com/ 2>/dev/null | grep -Fq 'release C'"
@@ -694,11 +782,56 @@ post_reboot() {
   [ "$FAILED" -eq 0 ]
 }
 
+prepare_reboot() {
+  : >"$LOG"
+  local expected_a
+  expected_a="$(cat "$VM_DIR/template-expected-current" 2>/dev/null || true)"
+  if [ -z "$expected_a" ]; then
+    expected_a="$(state_current)"
+  fi
+  rm -f "$MODE"
+  systemctl start peekaboo-release-tick@my-game.prod-1.timer
+  wait_admin_health || fail "Peekaboo healthy before extra reboot"
+  wait_container_release "$ROOT" "$HOST" game-host "$expected_a" 60 "production container running before extra reboot"
+  wait_status "$STATUS" '.schema == 1 and .active_matches == 1 and .build_id == "'"$expected_a"'"' 30 "game runs a match before extra reboot"
+  wait_game_connected "$SERVER" "$expected_a" 30 "game connected before extra reboot"
+  record_reboot_run_id "before extra reboot"
+  sync
+  echo "guest template tests prepare-reboot: ${PASSED} passed, ${FAILED} failed"
+  [ "$FAILED" -eq 0 ]
+}
+
+verify_reboot() {
+  : >"$LOG"
+  local expected_a
+  expected_a="$(cat "$VM_DIR/template-expected-current" 2>/dev/null || true)"
+  if [ -z "$expected_a" ]; then
+    expected_a="$(state_current)"
+  fi
+  echo "== extra reboot clean-stop checks"
+  if wait_admin_health; then
+    pass "Peekaboo service returned after extra reboot"
+  else
+    fail "Peekaboo service returned after extra reboot"
+  fi
+  check_true "release tick timer active after extra reboot" systemctl is-active --quiet peekaboo-release-tick@my-game.prod-1.timer
+  check_true "release shutdown unit active after extra reboot" systemctl is-active --quiet peekaboo-release-shutdown@my-game.prod-1.service
+  check_true "shutdown flag removed at extra boot" test ! -e /run/peekaboo-release/my-game.prod-1.shutdown
+  wait_container_release "$ROOT" "$HOST" game-host "$expected_a" 90 "production container returns after extra reboot"
+  wait_status "$STATUS" '.schema == 1 and .build_id == "'"$expected_a"'"' 30 "production status fresh after extra reboot"
+  wait_game_connected "$SERVER" "$expected_a" 40 "game reconnects after extra reboot"
+  assert_reboot_run_clean "extra reboot"
+  echo "guest template tests verify-reboot: ${PASSED} passed, ${FAILED} failed"
+  [ "$FAILED" -eq 0 ]
+}
+
 case "${1:-}" in
   phase1) phase1 ;;
   post-reboot) post_reboot ;;
+  prepare-reboot) prepare_reboot ;;
+  verify-reboot) verify_reboot ;;
   *)
-    echo "usage: template-tests.sh phase1|post-reboot" >&2
+    echo "usage: template-tests.sh phase1|post-reboot|prepare-reboot|verify-reboot" >&2
     exit 2
     ;;
 esac

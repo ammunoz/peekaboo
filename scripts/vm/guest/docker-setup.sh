@@ -141,10 +141,8 @@ set_env_values "$HOST_DIR/.env" \
   "GAME_HOST=game.example.com"
 chmod 0600 "$HOST_DIR/.env"
 
-log "registering the release adapter and refreshing helper writable paths"
+log "registering the release adapter (adapter add refreshes helper writable paths)"
 install_release_adapter "$GAME" "$SERVER"
-"$INSTALLER" --binary "$CTL_BIN" --yes --helper-user 10001 \
-  --game-user "$GAME_UID" --run-dir /run/my-game >/dev/null
 if ! grep -q '/var/lib/peekaboo-releases/my-game.prod-1' \
   /etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf; then
   echo "[$LOG_TAG] ERROR: helper ReadWritePaths lacks the release root" >&2
