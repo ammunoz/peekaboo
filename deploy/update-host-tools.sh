@@ -15,6 +15,7 @@ readonly CTL_BIN="/usr/local/bin/peekaboo-ctl"
 readonly UPDATE_BIN="/usr/local/sbin/peekaboo-update"
 readonly UNIT_DIR="/etc/systemd/system"
 readonly DEPLOY_DIR="/usr/local/lib/peekaboo/deploy"
+readonly DEPLOY_LIB="/usr/local/lib/peekaboo/deploy/lib/common.sh"
 readonly COMPOSE_DEST="/usr/local/lib/peekaboo/docker-compose.shared-network.yml"
 readonly COMPOSE_HELPER_DEST="/usr/local/lib/peekaboo/docker-compose.helper.yml"
 readonly SBIN_DIR="/usr/local/sbin"
@@ -183,7 +184,9 @@ tar -xzf "${TMP_WORK}/${tarball_name}" -C "${TMP_WORK}/extract" \
 STAGE="${TMP_WORK}/extract/${stage_name}"
 [ -d "$STAGE" ] || die "release archive has no ${stage_name} directory"
 [ -f "${STAGE}/bin/peekaboo-ctl" ] || die "release archive has no bin/peekaboo-ctl"
-for unit in peekaboo-release@.service peekaboo-release-tick@.timer; do
+# peekaboo-release-shutdown@.service runs the boot and shutdown verbs, so the
+# unit and peekaboo-ctl binary must come from the same release.
+for unit in peekaboo-release@.service peekaboo-release-tick@.timer peekaboo-release-shutdown@.service; do
   [ -f "${STAGE}/deploy/systemd/${unit}" ] ||
     die "release archive has no deploy/systemd/${unit}"
 done
@@ -243,7 +246,9 @@ if install_if_changed "${STAGE}/bin/peekaboo-ctl" "$CTL_BIN" 0755; then
 fi
 
 # Release units (required) and helper units (only when already installed).
-for unit in peekaboo-release@.service peekaboo-release-tick@.timer; do
+# The shutdown unit needs the matching peekaboo-ctl boot/shutdown verbs; the
+# archive delivers both together.
+for unit in peekaboo-release@.service peekaboo-release-tick@.timer peekaboo-release-shutdown@.service; do
   if install_if_changed "${STAGE}/deploy/systemd/${unit}" "${UNIT_DIR}/${unit}" 0644; then
     changed_units=1
   fi
@@ -342,6 +347,11 @@ if [ -d "$deploy_src" ]; then
       install_symlink "${DEPLOY_DIR}/${script}" "${SBIN_DIR}/${link_name}" || true
     fi
   done
+  if [ -f "${deploy_src}/lib/common.sh" ]; then
+    install_if_changed "${deploy_src}/lib/common.sh" "$DEPLOY_LIB" 0644 || true
+  else
+    warn "release archive has no deploy/lib/common.sh; adapter add/remove cannot refresh helper paths"
+  fi
 else
   warn "release archive has no deploy/ tree; skipping deploy assets"
 fi

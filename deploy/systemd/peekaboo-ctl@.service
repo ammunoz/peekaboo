@@ -36,7 +36,8 @@ SystemCallErrorNumber=EPERM
 UMask=0077
 IPAddressDeny=any
 
-# /run/peekaboo-ctl is the socket directory. deploy/install.sh rewrites
+# /run/peekaboo-ctl is the socket directory. The installers and
+# `peekaboo-ctl adapter add/remove` rewrite
 # /etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf with
 # every adapter's hold_file/native_lock directory and writable_paths.
 ReadWritePaths=/run/peekaboo-ctl

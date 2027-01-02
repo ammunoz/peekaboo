@@ -29,13 +29,28 @@ cat >"$STUB_BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 printf 'docker %s\n' "$*" >>"${STUB_LOG:?}"
 case "${1:-}" in
-  info) exit 0 ;;
+  info)
+    if [ "${2:-}" = "--format" ]; then
+      printf '%s\n' "${STUB_CGROUP_DRIVER:-systemd}"
+    fi
+    exit 0
+    ;;
   network)
     op="${2:-}"
     name="${3:-}"
     case "$op" in
-      inspect) [ -f "${STUB_NETDIR:?}/${name}" ] ;;
-      create) touch "${STUB_NETDIR:?}/${name}" ;;
+      inspect)
+        [ "${STUB_NETWORK_FAIL:-0}" != "1" ] || exit 1
+        [ -f "${STUB_NETDIR:?}/${name}" ] || exit 1
+        cat "${STUB_NETDIR}/${name}"
+        ;;
+      create)
+        if [ -n "${STUB_NETWORK_SUBNET:-}" ]; then
+          printf '%s\n' "$STUB_NETWORK_SUBNET" >"${STUB_NETDIR:?}/${name}"
+        else
+          : >"${STUB_NETDIR:?}/${name}"
+        fi
+        ;;
       rm) rm -f "${STUB_NETDIR:?}/${name}" ;;
       *) exit 0 ;;
     esac
@@ -72,6 +87,13 @@ if [ ! -f "${STUB_RELEASES:?}/${base}" ]; then
 fi
 cp "${STUB_RELEASES}/${base}" "$out"
 STUB
+for identity_tool in groupadd groupdel usermod gpasswd; do
+  cat >"$STUB_BIN/$identity_tool" <<STUB
+#!/usr/bin/env bash
+printf '$identity_tool %s\n' "\$*" >>"\${STUB_LOG:?}"
+exit 0
+STUB
+done
 chmod +x "$STUB_BIN/"*
 
 ARCH="$(uname -m)"
@@ -137,6 +159,8 @@ run_tool() {
   env -u PEEKABOO_RUN_DIRS -u PEEKABOO_FROM_RELEASE -u PEEKABOO_BINARY \
     -u PEEKABOO_RELEASE_BASE_URL -u PEEKABOO_RELEASE_REPO \
     -u PEEKABOO_GAME_USER -u PEEKABOO_HELPER_USER \
+    -u PEEKABOO_OPERATOR -u PEEKABOO_EGRESS_BLOCK \
+    -u STUB_CGROUP_DRIVER -u STUB_NETWORK_SUBNET -u STUB_NETWORK_FAIL \
     PATH="$STUB_BIN:$PATH" STUB_LOG="$STUB_LOG" STUB_NETDIR="$STUB_NETDIR" \
     STUB_RELEASES="$STUB_RELEASES" \
     PEEKABOO_NON_INTERACTIVE=0 \
@@ -195,6 +219,7 @@ make_release() {
   cp "$ROOT/docker-compose.helper.yml" "$stage/${top}/docker-compose.helper.yml"
   if [ -n "$unit_note" ]; then
     printf '\n# %s\n' "$unit_note" >>"$stage/${top}/deploy/systemd/peekaboo-release@.service"
+    printf '\n# %s\n' "$unit_note" >>"$stage/${top}/deploy/systemd/peekaboo-release-shutdown@.service"
     printf '\n# %s\n' "$unit_note" >>"$stage/${top}/deploy/docker/peekaboo-update"
   fi
   if [ -n "$backup_hook_note" ]; then
@@ -227,6 +252,11 @@ expect_rc 2 "installer invalid run dir exits 2" run_installer --run-dir /etc/gam
 expect_rc 2 "uninstall flags without --uninstall exit 2" run_installer --remove-network
 expect_rc 2 "installer rejects --binary with --from-release" \
   run_installer --binary "$WORKROOT/fake-ctl-0.2.0" --from-release 0.2.0
+expect_rc 2 "installer rejects --check with --uninstall" run_installer --check --uninstall
+expect_rc 2 "installer rejects --check with --binary" \
+  run_installer --check --binary "$WORKROOT/fake-ctl-0.2.0"
+expect_rc 2 "installer rejects --check with --from-release" \
+  run_installer --check --from-release 0.2.0
 expect_rc 0 "installer --help exits 0" run_installer --help
 assert_contains "$WORKROOT/out" "Usage: sudo deploy/install-docker-host.sh" "installer help shows usage"
 expect_rc 2 "update-host-tools without version exits 2" run_update
@@ -256,6 +286,7 @@ assert_file "$root1/etc/systemd/system/peekaboo-ctl.socket" "helper socket unit 
 assert_file "$root1/etc/systemd/system/peekaboo-ctl@.service" "helper service unit installed"
 assert_file "$root1/etc/systemd/system/peekaboo-release@.service" "release unit installed"
 assert_file "$root1/etc/systemd/system/peekaboo-release-tick@.timer" "release tick timer installed"
+assert_file "$root1/etc/systemd/system/peekaboo-release-shutdown@.service" "release shutdown unit installed"
 assert_file "$root1/etc/systemd/system/peekaboo-update.service" "updater service installed"
 assert_file "$root1/etc/systemd/system/peekaboo-update.timer" "updater timer installed"
 assert_file "$root1/usr/local/sbin/peekaboo-backup-hook" "backup hook script installed"
@@ -270,6 +301,7 @@ assert_contains "$root1/etc/peekaboo-backup-hook.conf" "# BACKUP_DIR=/var/backup
 assert_contains "$root1/etc/peekaboo-backup-hook.conf" "# TIMEOUT=30m" "backup hook config has commented TIMEOUT"
 assert_no_log "peekaboo-backup-hook" "install never enables backup hook timer"
 assert_contains "$WORKROOT/out" "systemctl enable --now peekaboo-backup-hook.timer" "Next steps mentions enabling backup hook timer"
+assert_contains "$WORKROOT/out" "systemctl enable peekaboo-release-shutdown@<game>.<server>.service" "Next steps mentions enabling the release shutdown unit"
 assert_file "$root1/etc/systemd/system/peekaboo-ctl.socket.d/10-docker-host.conf" "socket drop-in installed"
 assert_file "$root1/etc/systemd/system/peekaboo-ctl@.service.d/10-docker-host.conf" "helper drop-in installed"
 assert_file "$root1/etc/systemd/system/peekaboo-ctl@.service.d/10-readwrite-paths.conf" "readwrite drop-in installed"
@@ -279,11 +311,17 @@ assert_file "$root1/etc/peekaboo-update.conf" "updater config created"
 assert_dir "$root1/var/lib/peekaboo-update" "helper override mount folder exists (with updater)"
 assert_file "$root1/usr/local/lib/peekaboo/docker-compose.shared-network.yml" "shared-network compose file installed"
 assert_file "$root1/usr/local/lib/peekaboo/docker-compose.helper.yml" "helper compose override installed"
+assert_file "$root1/usr/local/lib/peekaboo/deploy/lib/common.sh" "shared lib installed for adapter refresh"
+assert_contains "$root1/usr/local/lib/peekaboo/deploy/lib/common.sh" "peekaboo_readwrite_paths()" "shared lib has readwrite rules"
 assert_dir "$root1/etc/peekaboo/adapters.d" "adapters directory exists"
 assert_dir "$root1/etc/peekaboo/releases.d" "releases directory exists"
 assert_dir "$root1/var/lib/peekaboo-releases" "release state directory exists"
 assert_dir "$root1/run/peekaboo-ctl" "helper run directory exists"
 assert_dir "$root1/run/my-game" "game run directory exists"
+assert_contains "$root1/etc/group" "peekaboo-helper:x:23456:" "installer creates peekaboo-helper at helper gid"
+assert_file "$root1/var/lib/peekaboo-update/installer-state" "installer state file recorded"
+assert_contains "$root1/var/lib/peekaboo-update/installer-state" \
+  "HELPER_GROUP_CREATED=peekaboo-helper" "installer state records created helper group"
 
 assert_contains "$root1/etc/systemd/system/peekaboo-ctl.socket.d/10-docker-host.conf" \
   "SocketGroup=23456" "socket drop-in uses numeric helper group"
@@ -311,6 +349,8 @@ assert_log "systemctl enable --now peekaboo-ctl.socket" "helper socket enabled"
 assert_log "systemctl try-restart peekaboo-ctl.socket" "helper socket restarted"
 assert_log "systemctl enable --now peekaboo-update.timer" "updater timer enabled"
 assert_log "systemd-tmpfiles --root=$root1 --create" "tmpfiles applied in root"
+assert_contains "$WORKROOT/out" "WARNING: host check: helper socket" \
+  "install reports host check findings as warnings"
 
 # ---------------------------------------------------------------------------
 # 3. Re-run is idempotent and never overwrites existing config.
@@ -332,13 +372,19 @@ assert_contains "$root1/etc/peekaboo-backup-hook.conf" "# PROJECT_DIR=/srv/my-pr
 printf '# admin edit\n/srv/custom-project\n' >"$root1/etc/peekaboo-update.conf"
 printf '# admin hook edit\nHOOK=/srv/my-offsite-hook\n' >"$root1/etc/peekaboo-backup-hook.conf"
 : >"$STUB_LOG"
-expect_rc 0 "re-run with different project dir exits 0" \
+expect_rc 1 "re-run rejects peekaboo-helper with another gid" \
   run_installer --root "$root1" --binary "$WORKROOT/fake-ctl-0.2.0" \
   --game-user 54321 --helper-user 34567 --network sharednet --project-dir /srv/other --yes
+assert_contains "$WORKROOT/out" "peekaboo-helper already exists with gid 23456" \
+  "helper gid conflict reports existing group"
+: >"$STUB_LOG"
+expect_rc 0 "re-run with different project dir exits 0" \
+  run_installer --root "$root1" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --game-user 54321 --helper-user 23456 --network sharednet --project-dir /srv/other --yes
 assert_contains "$root1/etc/systemd/system/peekaboo-ctl.socket.d/10-docker-host.conf" \
-  "SocketGroup=34567" "re-run updates socket group drop-in"
+  "SocketGroup=23456" "re-run keeps socket group drop-in"
 assert_contains "$root1/etc/systemd/system/peekaboo-ctl@.service" \
-  "--allow-uid 34567" "re-run updates rendered base unit"
+  "--allow-uid 23456" "re-run keeps rendered base unit"
 assert_contains "$root1/etc/tmpfiles.d/peekaboo-games.conf" \
   "d /run/my-game 0755 54321 54321 -" "explicit game user rewrites existing tmpfiles entries"
 assert_log "systemctl try-restart peekaboo-ctl.socket" "re-run restarts helper socket"
@@ -354,7 +400,7 @@ printf 'peekaboo:x:999:999::/var/lib/peekaboo:/usr/sbin/nologin\n' >>"$root1/etc
 : >"$STUB_LOG"
 expect_rc 0 "re-run with native peekaboo group exits 0" \
   run_installer --root "$root1" --binary "$WORKROOT/fake-ctl-0.2.0" \
-  --network sharednet --project-dir /srv/my-project --yes
+  --helper-user 23456 --game-user 54321 --network sharednet --project-dir /srv/my-project --yes
 assert_contains "$root1/usr/lib/tmpfiles.d/peekaboo-docker-host.conf" \
   "d /etc/peekaboo 0750 root peekaboo -" "tmpfiles keeps native peekaboo config group"
 
@@ -368,6 +414,7 @@ expect_rc 0 "--no-updater install exits 0" \
 assert_file "$root2/usr/local/bin/peekaboo-ctl" "--no-updater still installs peekaboo-ctl"
 assert_file "$root2/etc/systemd/system/peekaboo-ctl.socket" "--no-updater still installs helper unit"
 assert_file "$root2/etc/systemd/system/peekaboo-release@.service" "--no-updater still installs release unit"
+assert_file "$root2/etc/systemd/system/peekaboo-release-shutdown@.service" "--no-updater still installs release shutdown unit"
 assert_no_file "$root2/usr/local/sbin/peekaboo-update" "--no-updater skips updater script"
 assert_no_file "$root2/etc/systemd/system/peekaboo-update.service" "--no-updater skips updater service"
 assert_no_file "$root2/etc/systemd/system/peekaboo-update.timer" "--no-updater skips updater timer"
@@ -453,6 +500,325 @@ assert_contains "$WORKROOT/out" "+ install -d -m 0700 /run/keep-game" \
   "owner change makes existing run folder match"
 
 # ---------------------------------------------------------------------------
+# 4b. P1: helper group creation, reuse and uninstall.
+# ---------------------------------------------------------------------------
+root_gid="$WORKROOT/root-gid-reuse"
+mkdir -p "$root_gid/etc"
+printf 'existinggrp:x:23456:\n' >"$root_gid/etc/group"
+: >"$STUB_LOG"
+expect_rc 0 "install reuses existing group at helper gid" \
+  run_installer --root "$root_gid" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --network sharednet --no-updater --yes
+assert_contains "$root_gid/etc/group" "existinggrp:x:23456:" "existing group by gid is kept"
+assert_not_contains "$root_gid/etc/group" "peekaboo-helper" "installer does not add a second group for same gid"
+assert_not_contains "$root_gid/var/lib/peekaboo-update/installer-state" \
+  "HELPER_GROUP_CREATED" "reused helper group is not recorded as created"
+assert_no_log "groupadd " "root install never calls groupadd"
+expect_rc 0 "uninstall keeps reused helper group" \
+  run_installer --uninstall --root "$root_gid" --yes
+assert_contains "$root_gid/etc/group" "existinggrp:x:23456:" "uninstall keeps pre-existing helper group"
+
+root_conflict="$WORKROOT/root-group-conflict"
+mkdir -p "$root_conflict/etc"
+printf 'peekaboo-helper:x:11111:\n' >"$root_conflict/etc/group"
+expect_rc 1 "install rejects peekaboo-helper with another gid" \
+  run_installer --root "$root_conflict" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --no-updater --yes
+assert_contains "$WORKROOT/out" "peekaboo-helper already exists with gid 11111" \
+  "helper group gid conflict is explained"
+assert_contains "$root_conflict/etc/group" "peekaboo-helper:x:11111:" \
+  "conflicting helper group is left unchanged"
+
+root_groupdel="$WORKROOT/root-groupdel"
+mkdir -p "$root_groupdel/etc"
+printf 'alice:x:1234:23456:Alice:/home/alice:/bin/bash\n' >"$root_groupdel/etc/passwd"
+expect_rc 0 "install creates helper group before groupdel test" \
+  run_installer --root "$root_groupdel" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --no-updater --run-dir /run/g --yes
+assert_contains "$root_groupdel/etc/group" "peekaboo-helper:x:23456:" \
+  "helper group created in fresh root"
+expect_rc 0 "uninstall warns when helper group is still used" \
+  run_installer --uninstall --root "$root_groupdel" --yes
+assert_contains "$WORKROOT/out" "still in use as a primary group" \
+  "uninstall warns about in-use helper group"
+assert_contains "$root_groupdel/etc/group" "peekaboo-helper:x:23456:" \
+  "in-use helper group is kept"
+printf 'alice:x:1234:1234:Alice:/home/alice:/bin/bash\n' >"$root_groupdel/etc/passwd"
+expect_rc 0 "second uninstall removes now unused helper group" \
+  run_installer --uninstall --root "$root_groupdel" --yes
+assert_not_contains "$root_groupdel/etc/group" "peekaboo-helper" \
+  "unused created helper group is removed"
+
+# ---------------------------------------------------------------------------
+# 4c. P5: optional operator account and run-folder modes.
+# ---------------------------------------------------------------------------
+root_op_bad="$WORKROOT/root-operator-reject"
+mkdir -p "$root_op_bad/etc"
+cat >"$root_op_bad/etc/group" <<'EOF'
+root:x:0:
+staff:x:2000:
+EOF
+cat >"$root_op_bad/etc/passwd" <<'EOF'
+helperuid:x:10001:2000:Helper UID:/home/helperuid:/bin/bash
+helpergid:x:2000:10001:Helper GID:/home/helpergid:/bin/bash
+gameuid:x:10002:2000:Game UID:/home/gameuid:/bin/bash
+gamegid:x:2000:10002:Game GID:/home/gamegid:/bin/bash
+plain:x:2000:2000:Plain:/home/plain:/bin/bash
+EOF
+expect_rc 1 "operator with helper uid rejected" \
+  run_installer --root "$root_op_bad" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator helperuid --helper-user 10001 --game-user 10002 --no-updater --yes
+assert_contains "$WORKROOT/out" "operator user helperuid" "helper uid rejection is explained"
+expect_rc 1 "operator with helper primary gid rejected" \
+  run_installer --root "$root_op_bad" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator helpergid --helper-user 10001 --game-user 10002 --no-updater --yes
+expect_rc 1 "operator with game uid rejected" \
+  run_installer --root "$root_op_bad" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator gameuid --helper-user 10001 --game-user 10002 --no-updater --yes
+expect_rc 1 "operator with game primary gid rejected" \
+  run_installer --root "$root_op_bad" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator gamegid --helper-user 10001 --game-user 10002 --no-updater --yes
+expect_rc 1 "missing operator login rejected" \
+  run_installer --root "$root_op_bad" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator nobodyhere --helper-user 10001 --game-user 10002 --no-updater --yes
+assert_contains "$WORKROOT/out" "operator user does not exist" "missing operator is explained"
+expect_rc 0 "valid operator accepted" \
+  run_installer --root "$root_op_bad" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator plain --helper-user 10001 --game-user 10002 --no-updater --yes
+
+root_op="$WORKROOT/root-operator"
+mkdir -p "$root_op/etc" "$root_op/etc/tmpfiles.d" "$root_op/run/op-old" "$root_op/run/op-keep"
+cat >"$root_op/etc/group" <<'EOF'
+root:x:0:
+staff:x:2000:
+EOF
+cat >"$root_op/etc/passwd" <<'EOF'
+alice:x:2000:2000:Alice:/home/alice:/bin/bash
+EOF
+cat >"$root_op/etc/tmpfiles.d/peekaboo-games.conf" <<'EOF'
+# operator test
+d /run/op-game 0755 12345 12345 -
+d /run/op-old 0700 12345 12345 -
+d /run/op-keep 2750 12345 12345 -
+d "/run/quoted game" 0755 12345 12345 -
+EOF
+chmod 0700 "$root_op/run/op-old"
+chmod 0755 "$root_op/run/op-keep"
+: >"$STUB_LOG"
+expect_rc 0 "install with --operator exits 0" \
+  run_installer --root "$root_op" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator alice --helper-user 23456 --game-user 12345 \
+  --run-dir /run/op-game --run-dir /run/op-new --no-updater --yes
+assert_no_log "groupadd " "root operator install never calls groupadd"
+assert_contains "$root_op/etc/group" "peekaboo-operators:" "operator group is created"
+assert_eq "$(awk -F: '$1 == "peekaboo-operators" && index("," $4 ",", ",alice,") { print "yes" }' "$root_op/etc/group")" \
+  "yes" "operator user is added to peekaboo-operators"
+op_state="$root_op/var/lib/peekaboo-update/installer-state"
+assert_contains "$op_state" "OPERATOR_USER=alice" "state records operator user"
+assert_contains "$op_state" "OPERATOR_GROUP=peekaboo-operators" "state records operator group"
+assert_contains "$op_state" "OPERATOR_GROUP_CREATED=peekaboo-operators" "state records created operator group"
+assert_contains "$op_state" "OPERATOR_MEMBERSHIP=1" "state records added operator membership"
+op_tmp="$root_op/etc/tmpfiles.d/peekaboo-games.conf"
+assert_contains "$op_tmp" "d /run/op-game 2750 12345 peekaboo-operators -" \
+  "operator install creates 2750 run-dir entry"
+assert_contains "$op_tmp" "d /run/op-new 2750 12345 peekaboo-operators -" \
+  "operator install creates 2750 entry for new run dir"
+assert_contains "$op_tmp" "d /run/op-old 2750 12345 peekaboo-operators -" \
+  "operator install rewrites existing entry to 2750"
+assert_contains "$op_tmp" "d /run/op-keep 2750 12345 peekaboo-operators -" \
+  "operator install accepts existing four-digit mode entry"
+assert_contains "$op_tmp" 'd "/run/quoted game" 0755 12345 12345 -' \
+  "operator install leaves unusual entries untouched"
+for op_dir in op-game op-new op-old op-keep; do
+  assert_eq "$(stat -c '%a' "$root_op/run/$op_dir")" "2750" \
+    "operator install sets /run/$op_dir mode 2750"
+done
+assert_contains "$WORKROOT/out" "0640" "operator next steps mention 0640 status files"
+
+# Re-run without --operator or --run-dir must persist and reapply the operator.
+sed -i 's/^\(peekaboo-operators:[^:]*:[^:]*:\)alice$/\1/' "$root_op/etc/group"
+chmod 0700 "$root_op/run/op-old"
+: >"$STUB_LOG"
+expect_rc 0 "re-run without --operator persists operator" \
+  run_installer --root "$root_op" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --no-updater --yes
+assert_eq "$(awk -F: '$1 == "peekaboo-operators" && index("," $4 ",", ",alice,") { print "yes" }' "$root_op/etc/group")" \
+  "yes" "re-run re-adds operator membership"
+assert_contains "$root_op/etc/tmpfiles.d/peekaboo-games.conf" \
+  "d /run/op-old 2750 12345 peekaboo-operators -" "re-run keeps operator tmpfiles entries"
+assert_eq "$(stat -c '%a' "$root_op/run/op-old")" "2750" \
+  "re-run restores live folder mode to 2750"
+assert_contains "$op_state" "OPERATOR_USER=alice" "re-run keeps operator in state"
+
+expect_rc 0 "uninstall removes created operator group and membership" \
+  run_installer --uninstall --root "$root_op" --yes
+assert_not_contains "$root_op/etc/group" "peekaboo-operators" \
+  "uninstall removes created operator group"
+assert_not_contains "$root_op/etc/group" "peekaboo-helper" \
+  "uninstall removes created helper group"
+assert_contains "$root_op/etc/passwd" "alice:x:2000:2000:" "uninstall keeps operator login"
+assert_not_contains "$op_state" "OPERATOR_USER" "uninstall clears operator state"
+assert_file "$op_state" "plain uninstall keeps installer state file"
+
+root_op_reuse="$WORKROOT/root-operator-reuse"
+mkdir -p "$root_op_reuse/etc"
+cat >"$root_op_reuse/etc/group" <<'EOF'
+root:x:0:
+peekaboo-operators:x:3000:
+EOF
+cat >"$root_op_reuse/etc/passwd" <<'EOF'
+alice:x:2000:2000:Alice:/home/alice:/bin/bash
+EOF
+expect_rc 0 "install reuses existing operator group" \
+  run_installer --root "$root_op_reuse" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator alice --helper-user 23456 --game-user 12345 \
+  --run-dir /run/op-reuse --no-updater --yes
+assert_eq "$(awk -F: '$1 == "peekaboo-operators" && index("," $4 ",", ",alice,") { print "yes" }' "$root_op_reuse/etc/group")" \
+  "yes" "membership added to reused operator group"
+reuse_state="$root_op_reuse/var/lib/peekaboo-update/installer-state"
+assert_not_contains "$reuse_state" "OPERATOR_GROUP_CREATED" \
+  "reused operator group is not recorded as created"
+assert_contains "$reuse_state" "OPERATOR_MEMBERSHIP=1" \
+  "added membership is recorded for reused group"
+expect_rc 0 "uninstall keeps reused operator group but removes added membership" \
+  run_installer --uninstall --root "$root_op_reuse" --yes
+assert_contains "$root_op_reuse/etc/group" "peekaboo-operators:x:3000:" \
+  "uninstall keeps pre-existing operator group"
+assert_not_contains "$root_op_reuse/etc/group" "peekaboo-operators:x:3000:alice" \
+  "uninstall removes installer-added membership"
+
+root_op_member="$WORKROOT/root-operator-member"
+mkdir -p "$root_op_member/etc"
+cat >"$root_op_member/etc/group" <<'EOF'
+root:x:0:
+peekaboo-operators:x:3000:alice
+EOF
+cat >"$root_op_member/etc/passwd" <<'EOF'
+alice:x:2000:2000:Alice:/home/alice:/bin/bash
+EOF
+expect_rc 0 "install with pre-existing operator membership exits 0" \
+  run_installer --root "$root_op_member" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --operator alice --helper-user 23456 --game-user 12345 \
+  --run-dir /run/op-member --no-updater --yes
+member_state="$root_op_member/var/lib/peekaboo-update/installer-state"
+assert_not_contains "$member_state" "OPERATOR_MEMBERSHIP" \
+  "pre-existing membership is not recorded as created"
+expect_rc 0 "uninstall keeps pre-existing operator membership" \
+  run_installer --uninstall --root "$root_op_member" --yes
+assert_contains "$root_op_member/etc/group" "peekaboo-operators:x:3000:alice" \
+  "uninstall leaves pre-existing operator membership alone"
+
+# ---------------------------------------------------------------------------
+# 4d. P4: egress slice and cgroup parent.
+# ---------------------------------------------------------------------------
+root_egress="$WORKROOT/root-egress"
+mkdir -p "$root_egress"
+printf '172.18.0.0/16\nfd00:1::/64\n' >"$STUB_NETDIR/egressnet"
+: >"$STUB_LOG"
+expect_rc 0 "install --egress-block exits 0" \
+  run_installer --root "$root_egress" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --network egressnet \
+  --egress-block --no-updater --yes
+slice="$root_egress/etc/systemd/system/peekaboo-egress.slice"
+assert_file "$slice" "egress slice installed"
+assert_contains "$slice" "IPAddressDeny=any" "egress slice denies all addresses"
+assert_contains "$slice" "IPAddressAllow=127.0.0.0/8 ::1/128 172.18.0.0/16 fd00:1::/64" \
+  "egress slice allows loopback and all Docker subnets"
+assert_contains "$slice" "WantedBy=multi-user.target" "egress slice has install target"
+assert_contains "$root_egress/var/lib/peekaboo-update/installer-state" "EGRESS_BLOCK=1" \
+  "egress setting is recorded in installer state"
+assert_log "systemctl enable --now peekaboo-egress.slice" "egress slice is enabled"
+assert_log "systemctl daemon-reload" "egress install reloads systemd"
+assert_contains "$WORKROOT/out" "GAME_CGROUP_PARENT=peekaboo-egress.slice" \
+  "installer prints GAME_CGROUP_PARENT line"
+assert_no_file "$root_egress/opt/game-host/.env" "installer never edits /opt/game-host/.env"
+
+printf '10.10.0.0/16\n' >"$STUB_NETDIR/egressnet"
+: >"$STUB_LOG"
+expect_rc 0 "re-run --egress-block refreshes subnets" \
+  run_installer --root "$root_egress" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --network egressnet \
+  --egress-block --no-updater --yes
+assert_contains "$slice" "IPAddressAllow=127.0.0.0/8 ::1/128 10.10.0.0/16" \
+  "egress slice refreshed with new subnet"
+assert_not_contains "$slice" "172.18.0.0/16" "egress refresh removes old subnet"
+assert_log "systemctl enable --now peekaboo-egress.slice" "egress refresh enables slice"
+
+printf '10.20.0.0/16\n' >"$STUB_NETDIR/egressnet"
+: >"$STUB_LOG"
+EXTRA_ENV=(STUB_CGROUP_DRIVER=cgroupfs)
+expect_rc 1 "egress rejects non-systemd cgroup driver" \
+  run_installer --root "$root_egress" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --network egressnet \
+  --egress-block --no-updater --yes
+EXTRA_ENV=()
+assert_contains "$WORKROOT/out" "requires systemd" "cgroup driver failure is explained"
+assert_contains "$slice" "10.10.0.0/16" "failed refresh leaves existing slice unchanged"
+assert_not_contains "$slice" "10.20.0.0/16" "failed refresh does not write new subnet"
+
+printf '192.168.50.0/24\n' >"$STUB_NETDIR/egressnet"
+: >"$STUB_LOG"
+expect_rc 0 "re-run without --egress-block keeps existing slice" \
+  run_installer --root "$root_egress" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --network egressnet \
+  --no-updater --yes
+assert_contains "$slice" "10.10.0.0/16" "slice kept when flag absent"
+assert_not_contains "$slice" "192.168.50.0/24" "flag-absent run does not refresh subnets"
+assert_contains "$root_egress/var/lib/peekaboo-update/installer-state" "EGRESS_BLOCK=1" \
+  "egress state persists without flag"
+assert_no_log "systemctl enable --now peekaboo-egress.slice" \
+  "flag-absent re-run does not re-enable slice"
+
+root_egress_empty="$WORKROOT/root-egress-empty"
+mkdir -p "$root_egress_empty"
+: >"$STUB_NETDIR/emptynet"
+expect_rc 1 "egress aborts when network has no subnet" \
+  run_installer --root "$root_egress_empty" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --network emptynet \
+  --egress-block --no-updater --yes
+assert_contains "$WORKROOT/out" "has no IPAM subnet" "empty subnet failure is explained"
+assert_no_file "$root_egress_empty/etc/systemd/system/peekaboo-egress.slice" \
+  "empty subnet failure writes no slice"
+assert_no_file "$root_egress_empty/var/lib/peekaboo-update/installer-state" \
+  "empty subnet failure records no state"
+
+root_egress_fail="$WORKROOT/root-egress-inspect-fail"
+mkdir -p "$root_egress_fail"
+: >"$STUB_LOG"
+EXTRA_ENV=(STUB_NETWORK_FAIL=1)
+expect_rc 1 "egress aborts when network inspect fails" \
+  run_installer --root "$root_egress_fail" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --network failnet \
+  --egress-block --no-updater --yes
+EXTRA_ENV=()
+assert_no_file "$root_egress_fail/etc/systemd/system/peekaboo-egress.slice" \
+  "inspect failure writes no slice"
+
+root_egress_bad="$WORKROOT/root-egress-badcidr"
+mkdir -p "$root_egress_bad"
+printf 'not-a-cidr\n' >"$STUB_NETDIR/badnet"
+expect_rc 1 "egress rejects invalid subnet CIDR" \
+  run_installer --root "$root_egress_bad" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user 23456 --game-user 12345 --network badnet \
+  --egress-block --no-updater --yes
+assert_contains "$WORKROOT/out" "invalid subnet" "invalid CIDR is explained"
+assert_no_file "$root_egress_bad/etc/systemd/system/peekaboo-egress.slice" \
+  "invalid CIDR writes no slice"
+
+: >"$STUB_LOG"
+expect_rc 0 "uninstall removes egress slice and warns about GAME_CGROUP_PARENT" \
+  run_installer --uninstall --root "$root_egress" --yes
+assert_no_file "$slice" "uninstall removes egress slice"
+assert_contains "$WORKROOT/out" "WARNING" "uninstall warns about egress cleanup"
+assert_contains "$WORKROOT/out" "GAME_CGROUP_PARENT" "uninstall warning names GAME_CGROUP_PARENT"
+assert_not_contains "$root_egress/var/lib/peekaboo-update/installer-state" "EGRESS_BLOCK" \
+  "uninstall clears egress state"
+expect_rc 0 "uninstall --purge-config removes installer state" \
+  run_installer --uninstall --root "$root_egress" --yes --purge-config
+assert_no_file "$root_egress/var/lib/peekaboo-update/installer-state" \
+  "--purge-config removes installer state"
+
+# ---------------------------------------------------------------------------
 # 5. Uninstall and purge flags.
 # ---------------------------------------------------------------------------
 mkdir -p "$root1/var/lib/peekaboo-releases/my-game.prod-1"
@@ -461,6 +827,9 @@ printf 'game_id = "my-game"\n' >"$root1/etc/peekaboo/releases.d/my-game.prod-1.t
 mkdir -p "$root1/etc/systemd/system/timers.target.wants"
 ln -s /etc/systemd/system/peekaboo-release-tick@.timer \
   "$root1/etc/systemd/system/timers.target.wants/peekaboo-release-tick@my-game.prod-1.timer"
+mkdir -p "$root1/etc/systemd/system/multi-user.target.wants"
+ln -s /etc/systemd/system/peekaboo-release-shutdown@.service \
+  "$root1/etc/systemd/system/multi-user.target.wants/peekaboo-release-shutdown@my-game.prod-1.service"
 mkdir -p "$root1/var/lib/peekaboo-update" "$root1/var/lib/peekaboo-backup-hook"
 printf '{"schema":1,"delivered":[],"last_success_at":""}\n' >"$root1/var/lib/peekaboo-update/backup-hook.json"
 printf '{"schema":1,"delivered":[],"last_success_at":""}\n' >"$root1/var/lib/peekaboo-backup-hook/state.json"
@@ -474,6 +843,7 @@ assert_no_file "$root1/etc/systemd/system/peekaboo-ctl.socket" "uninstall remove
 assert_no_file "$root1/etc/systemd/system/peekaboo-ctl@.service" "uninstall removes helper service unit"
 assert_no_file "$root1/etc/systemd/system/peekaboo-release@.service" "uninstall removes release unit"
 assert_no_file "$root1/etc/systemd/system/peekaboo-release-tick@.timer" "uninstall removes release timer"
+assert_no_file "$root1/etc/systemd/system/peekaboo-release-shutdown@.service" "uninstall removes release shutdown unit"
 assert_no_file "$root1/etc/systemd/system/peekaboo-update.service" "uninstall removes updater service"
 assert_no_file "$root1/etc/systemd/system/peekaboo-update.timer" "uninstall removes updater timer"
 assert_no_file "$root1/usr/local/sbin/peekaboo-backup-hook" "uninstall removes backup hook script"
@@ -488,9 +858,12 @@ assert_no_file "$root1/etc/systemd/system/peekaboo-ctl@.service.d/10-docker-host
 assert_no_file "$root1/usr/lib/tmpfiles.d/peekaboo-docker-host.conf" "uninstall removes tmpfiles entry"
 assert_no_file "$root1/etc/tmpfiles.d/peekaboo-games.conf" "uninstall removes game tmpfiles"
 assert_no_file "$root1/usr/local/lib/peekaboo" "uninstall removes installed deploy assets"
+assert_no_file "$root1/usr/local/lib/peekaboo/deploy/lib/common.sh" "uninstall removes shared adapter refresh lib"
 assert_no_file "$root1/run/peekaboo-ctl" "uninstall removes helper run dir"
 assert_no_file "$root1/etc/systemd/system/timers.target.wants/peekaboo-release-tick@my-game.prod-1.timer" \
   "uninstall disables/removes release tick timer link"
+assert_no_file "$root1/etc/systemd/system/multi-user.target.wants/peekaboo-release-shutdown@my-game.prod-1.service" \
+  "uninstall disables/removes release shutdown unit link"
 assert_file "$root1/etc/peekaboo/adapters.d/my-game.toml" "uninstall keeps adapter config"
 assert_file "$root1/etc/peekaboo/releases.d/my-game.prod-1.toml" "uninstall keeps release config"
 assert_file "$root1/var/lib/peekaboo-releases/my-game.prod-1/state.json" "uninstall keeps game releases"
@@ -499,6 +872,7 @@ if [ -f "$STUB_NETDIR/sharednet" ]; then ok "uninstall keeps shared network"; el
 assert_dir "$root1/run/my-game" "uninstall leaves game run folder"
 assert_log "systemctl disable --now peekaboo-ctl.socket" "uninstall disables helper socket"
 assert_log "systemctl disable --now peekaboo-release-tick@my-game.prod-1.timer" "uninstall disables release timer"
+assert_log "systemctl disable --now peekaboo-release-shutdown@my-game.prod-1.service" "uninstall disables release shutdown unit"
 
 # Recorded update state keeps updater and state unless --purge-update-state.
 root4="$WORKROOT/root4"
@@ -561,6 +935,8 @@ assert_eq "$("$root_update/usr/local/bin/peekaboo-ctl")" "peekaboo-ctl-0.2.0" \
   "--from-release uses downloaded peekaboo-ctl"
 assert_contains "$root_update/etc/systemd/system/peekaboo-release@.service" \
   "# release 0.2.0" "--from-release installs release unit from tarball"
+assert_file "$root_update/etc/systemd/system/peekaboo-release-shutdown@.service" \
+  "--from-release installs release shutdown unit from tarball"
 assert_file "$root_update/usr/local/sbin/peekaboo-update" "--from-release installs updater"
 assert_file "$root_update/usr/local/lib/peekaboo/deploy/update-host-tools.sh" \
   "--from-release installs update script"
@@ -600,6 +976,8 @@ assert_eq "$("$root_update/usr/local/bin/peekaboo-ctl")" "peekaboo-ctl-0.3.0" \
   "update replaces peekaboo-ctl"
 assert_contains "$root_update/etc/systemd/system/peekaboo-release@.service" \
   "# release 0.3.0" "update replaces changed release unit"
+assert_contains "$root_update/etc/systemd/system/peekaboo-release-shutdown@.service" \
+  "# release 0.3.0" "update replaces changed release shutdown unit"
 assert_contains "$root_update/usr/local/sbin/peekaboo-update" \
   "# release 0.3.0" "update replaces changed updater script"
 assert_eq "$(cat "$root_update/etc/peekaboo-update.conf")" "$config_before" \
@@ -773,6 +1151,115 @@ assert_contains "$WORKROOT/out" "no backup hook files" "release without backup h
 assert_contains "$root_update/usr/local/sbin/peekaboo-update" "# release 0.5.1" \
   "release without backup hook still updates the updater"
 assert_no_log "peekaboo-backup-hook.timer" "missing backup hook release never enables the timer"
+
+# ---------------------------------------------------------------------------
+# 9. Host check (--check) and install-time warnings.
+# ---------------------------------------------------------------------------
+check_gid="$(id -g)"
+if [ "$check_gid" = "10002" ]; then check_game_gid=10003; else check_game_gid=10002; fi
+root_check="$WORKROOT/root-check"
+mkdir -p "$root_check"
+expect_rc 0 "install fixture for host check exits 0" \
+  run_installer --root "$root_check" --binary "$WORKROOT/fake-ctl-0.2.0" \
+  --helper-user "$check_gid" --game-user "$check_game_gid" --yes
+assert_contains "$root_check/etc/group" "peekaboo-helper:x:${check_gid}:" \
+  "host check fixture has helper group"
+check_socket="$root_check/run/peekaboo-ctl/control.sock"
+: >"$check_socket"
+chmod 660 "$check_socket"
+assert_eq "$(stat -c '%a %g' "$check_socket")" "660 ${check_gid}" "host check fixture socket mode and group"
+
+expect_rc 0 "host check passes on a healthy fixture" \
+  run_installer --root "$root_check" --helper-user "$check_gid" \
+  --game-user "$check_game_gid" --check
+assert_contains "$WORKROOT/out" "host check passed" "host check reports success"
+
+next_gid=$((check_gid + 1))
+expect_rc 1 "host check fails without the helper group" \
+  run_installer --root "$root_check" --helper-user "$next_gid" \
+  --game-user "$check_game_gid" --check
+assert_contains "$WORKROOT/out" "no group with gid ${next_gid}" \
+  "host check error names the missing helper group"
+
+rm -f "$check_socket"
+expect_rc 1 "host check fails when the helper socket is missing" \
+  run_installer --root "$root_check" --helper-user "$check_gid" \
+  --game-user "$check_game_gid" --check
+assert_contains "$WORKROOT/out" "helper socket" "host check error names the helper socket"
+assert_contains "$WORKROOT/out" "is missing" "host check error says the helper socket is missing"
+: >"$check_socket"
+chmod 644 "$check_socket"
+expect_rc 1 "host check fails on wrong socket mode" \
+  run_installer --root "$root_check" --helper-user "$check_gid" \
+  --game-user "$check_game_gid" --check
+assert_contains "$WORKROOT/out" "mode is 644, not 660" "host check error shows wrong socket mode"
+chmod 660 "$check_socket"
+
+printf 'othergrp:x:%s:\n' "$next_gid" >>"$root_check/etc/group"
+expect_rc 1 "host check fails on wrong socket group" \
+  run_installer --root "$root_check" --helper-user "$next_gid" \
+  --game-user "$check_game_gid" --check
+assert_contains "$WORKROOT/out" "group is ${check_gid}, not ${next_gid}" \
+  "host check error shows wrong socket group"
+assert_not_contains "$WORKROOT/out" "no group with gid ${next_gid}" \
+  "host check accepts a group with the requested helper gid"
+
+release_cfg="$root_check/etc/peekaboo/releases.d/my-game.prod-1.toml"
+printf 'game_id = "my-game"\nserver_id = "prod-1"\n' >"$release_cfg"
+expect_rc 0 "host check warns but passes without enabled release units" \
+  run_installer --root "$root_check" --helper-user "$check_gid" \
+  --game-user "$check_game_gid" --check
+assert_contains "$WORKROOT/out" "release timer is not enabled for my-game.prod-1" \
+  "host check warns release timer not enabled"
+assert_contains "$WORKROOT/out" "shutdown unit is not enabled for my-game.prod-1" \
+  "host check warns shutdown unit not enabled"
+assert_contains "$WORKROOT/out" "host check passed" "host check passes with warnings"
+
+mkdir -p "$root_check/etc/systemd/system/timers.target.wants" \
+  "$root_check/etc/systemd/system/multi-user.target.wants"
+ln -s /etc/systemd/system/peekaboo-release-tick@.timer \
+  "$root_check/etc/systemd/system/timers.target.wants/peekaboo-release-tick@my-game.prod-1.timer"
+ln -s /etc/systemd/system/peekaboo-release-shutdown@.service \
+  "$root_check/etc/systemd/system/multi-user.target.wants/peekaboo-release-shutdown@my-game.prod-1.service"
+expect_rc 0 "host check passes with enabled release units" \
+  run_installer --root "$root_check" --helper-user "$check_gid" \
+  --game-user "$check_game_gid" --check
+assert_not_contains "$WORKROOT/out" "release timer is not enabled" \
+  "host check accepts enabled release timer"
+assert_not_contains "$WORKROOT/out" "shutdown unit is not enabled" \
+  "host check accepts enabled shutdown unit"
+
+printf 'game_id = "my-game"\nserver_id = "staging-1"\n' \
+  >"$root_check/etc/peekaboo/releases.d/my-game.staging-1.toml"
+mv "$root_check/etc/systemd/system/peekaboo-release-tick@.timer" "$WORKROOT/check-timer.bak"
+mv "$root_check/etc/systemd/system/peekaboo-release-shutdown@.service" "$WORKROOT/check-shutdown.bak"
+expect_rc 0 "host check warns but passes when release units are missing" \
+  run_installer --root "$root_check" --helper-user "$check_gid" \
+  --game-user "$check_game_gid" --check
+assert_contains "$WORKROOT/out" "release timer unit /etc/systemd/system/peekaboo-release-tick@.timer is missing" \
+  "host check warns missing release timer unit"
+assert_contains "$WORKROOT/out" "shutdown unit /etc/systemd/system/peekaboo-release-shutdown@.service is missing" \
+  "host check warns missing shutdown unit"
+assert_eq "$(grep -c 'host check: release timer unit' "$WORKROOT/out" || true)" "1" \
+  "host check reports a missing timer unit once for multiple release configs"
+assert_eq "$(grep -c 'host check: shutdown unit /etc/systemd/system' "$WORKROOT/out" || true)" "1" \
+  "host check reports a missing shutdown unit once for multiple release configs"
+rm -f "$root_check/etc/peekaboo/releases.d/my-game.staging-1.toml"
+mv "$WORKROOT/check-timer.bak" "$root_check/etc/systemd/system/peekaboo-release-tick@.timer"
+mv "$WORKROOT/check-shutdown.bak" "$root_check/etc/systemd/system/peekaboo-release-shutdown@.service"
+
+printf 'EGRESS_BLOCK=1\n' >>"$root_check/var/lib/peekaboo-update/installer-state"
+expect_rc 0 "host check warns but passes when the recorded egress slice is missing" \
+  run_installer --root "$root_check" --helper-user "$check_gid" \
+  --game-user "$check_game_gid" --check
+assert_contains "$WORKROOT/out" "egress blocking is recorded but /etc/systemd/system/peekaboo-egress.slice is missing" \
+  "host check warns missing egress slice"
+: >"$root_check/etc/systemd/system/peekaboo-egress.slice"
+expect_rc 0 "host check passes when the egress slice exists" \
+  run_installer --root "$root_check" --helper-user "$check_gid" \
+  --game-user "$check_game_gid" --check
+assert_not_contains "$WORKROOT/out" "egress blocking is recorded" \
+  "host check accepts present egress slice"
 
 echo
 echo "install-docker-host tests: ${pass_count} passed, ${fail_count} failed"

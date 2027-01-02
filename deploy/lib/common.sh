@@ -4,6 +4,9 @@
 # and may set ROOT_DIR to install into a fake root for tests. Callers may
 # define warn() to receive warnings; otherwise a plain stderr warning is used.
 
+# The helper's runtime directory, shared by installers and peekaboo-ctl.
+PEEKABOO_CTL_RUN_DIR="${PEEKABOO_CTL_RUN_DIR:-/run/peekaboo-ctl}"
+
 peekaboo_target_path() {
   printf '%s%s' "${ROOT_DIR:-}" "$1"
 }
@@ -111,7 +114,7 @@ peekaboo_collect_adapter_paths() {
 # Existing paths are printed as-is; missing ones get the systemd "-" prefix.
 # The optional third argument is a path prefix (ROOT_DIR) for testing.
 peekaboo_readwrite_paths() {
-  local adapters_dir="$1" base="$2" prefix="${3:-}"
+  local adapters_dir="$1" base="${2:-$PEEKABOO_CTL_RUN_DIR}" prefix="${3:-}"
   local ctl_readwrite="$base" p rp
   if [ -d "${prefix}${adapters_dir}" ]; then
     while IFS= read -r p; do

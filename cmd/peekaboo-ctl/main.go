@@ -38,6 +38,7 @@ commands:
   serve          run the helper daemon (socket-activated or on --socket PATH)
   release        stage, apply, roll back and inspect game releases
   adapter add    validate and register an adapter TOML file
+  adapter remove remove a registered adapter by game and server
   adapter test   run an adapter's probe only
   hold set       create the hold file under the native lock
   hold clear     remove the hold file under the native lock
@@ -251,9 +252,28 @@ func listen(socketPath string) (net.Listener, func(), error) {
 	}, nil
 }
 
+type adapterCLIOutput struct {
+	ops.AdapterSummary
+	ReadWritePathsRefresh string `json:"readwrite_paths_refresh"`
+	ReadWritePathsWarning string `json:"readwrite_paths_warning,omitempty"`
+}
+
+func printAdapterSummary(stdout, stderr *os.File, cmd string, a *ops.Adapter, refresh readwriteRefreshResult) int {
+	out := adapterCLIOutput{
+		AdapterSummary:        a.Summary(),
+		ReadWritePathsRefresh: refresh.Status,
+		ReadWritePathsWarning: refresh.Warning,
+	}
+	if err := printJSON(stdout, out); err != nil {
+		fmt.Fprintf(stderr, "peekaboo-ctl adapter %s: %v\n", cmd, err)
+		return 1
+	}
+	return 0
+}
+
 func adapterCmd(args []string, stdout, stderr *os.File) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: peekaboo-ctl adapter add FILE | adapter test GAME SERVER")
+		fmt.Fprintln(stderr, "usage: peekaboo-ctl adapter add FILE | adapter remove GAME SERVER | adapter test GAME SERVER")
 		return 2
 	}
 	switch args[0] {
@@ -267,17 +287,32 @@ func adapterCmd(args []string, stdout, stderr *os.File) int {
 			}
 			return 2
 		}
-		dir := lastFlag(flags, "adapters-dir", ops.DefaultAdaptersDir)
+		dir := lastFlag(flags, "adapters-dir", defaultAdaptersDir)
 		a, err := ops.RegisterAdapter(dir, pos[0])
 		if err != nil {
 			fmt.Fprintf(stderr, "peekaboo-ctl adapter add: %v\n", err)
 			return 1
 		}
-		if err := printJSON(stdout, a.Summary()); err != nil {
-			fmt.Fprintf(stderr, "peekaboo-ctl adapter add: %v\n", err)
+		refresh := refreshHelperReadWritePaths(dir, stderr)
+		return printAdapterSummary(stdout, stderr, "add", a, refresh)
+	case "remove":
+		flags, pos, err := parseArgs(args[1:], map[string]bool{"adapters-dir": true})
+		if err != nil || len(pos) != 2 {
+			if err != nil {
+				fmt.Fprintf(stderr, "peekaboo-ctl adapter remove: %v\n", err)
+			} else {
+				fmt.Fprintln(stderr, "usage: peekaboo-ctl adapter remove GAME SERVER [--adapters-dir DIR]")
+			}
+			return 2
+		}
+		dir := lastFlag(flags, "adapters-dir", defaultAdaptersDir)
+		a, err := ops.RemoveAdapter(dir, pos[0], pos[1])
+		if err != nil {
+			fmt.Fprintf(stderr, "peekaboo-ctl adapter remove: %v\n", err)
 			return 1
 		}
-		return 0
+		refresh := refreshHelperReadWritePaths(dir, stderr)
+		return printAdapterSummary(stdout, stderr, "remove", a, refresh)
 	case "test":
 		flags, pos, err := parseArgs(args[1:], map[string]bool{"adapters-dir": true})
 		if err != nil || len(pos) != 2 {
@@ -288,7 +323,7 @@ func adapterCmd(args []string, stdout, stderr *os.File) int {
 			}
 			return 2
 		}
-		dir := lastFlag(flags, "adapters-dir", ops.DefaultAdaptersDir)
+		dir := lastFlag(flags, "adapters-dir", defaultAdaptersDir)
 		a, err := ops.LoadAdapter(dir, pos[0], pos[1])
 		if err != nil {
 			fmt.Fprintf(stderr, "peekaboo-ctl adapter test: %v\n", err)

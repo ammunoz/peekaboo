@@ -677,3 +677,23 @@ func RegisterAdapter(dir, srcPath string) (*Adapter, error) {
 	a.File = dest
 	return a, nil
 }
+
+// RemoveAdapter removes the registered adapter for (game, server) from dir.
+// The ids and existing file are validated with the same rules as LoadAdapter,
+// so a missing registration wraps fs.ErrNotExist and an unsafe file is never
+// removed.
+func RemoveAdapter(dir, gameID, serverID string) (*Adapter, error) {
+	if strings.TrimSpace(dir) == "" {
+		return nil, errors.New("adapter: adapters directory is required")
+	}
+	a, err := LoadAdapter(dir, gameID, serverID)
+	if err != nil {
+		return nil, err
+	}
+	path := AdapterPath(dir, gameID, serverID)
+	if err := os.Remove(path); err != nil {
+		return nil, err
+	}
+	a.File = path
+	return a, nil
+}

@@ -21,6 +21,7 @@ CADDY_FRAGMENT="/etc/caddy/conf.d/peekaboo.caddy"
 CADDY_ENV_DROPIN="${UNIT_DIR}/caddy.service.d/10-peekaboo-telemetry-host.conf"
 NFT_DEST="/etc/nftables.d/peekaboo.nft"
 TMPFILES_DEST="/usr/lib/tmpfiles.d/peekaboo.conf"
+DEPLOY_LIB_DIR="/usr/local/lib/peekaboo/deploy/lib"
 
 usage() {
 	cat <<'EOF'
@@ -105,6 +106,16 @@ for d in "${UNIT_DIR}/peekaboo-ctl@.service.d" "${UNIT_DIR}/caddy.service.d"; do
 done
 
 run rm -f "${PREFIX}/bin/peekaboo" "${PREFIX}/bin/peekaboo-ctl" "$BACKUP_HOOK_BIN"
+run rm -f "${DEPLOY_LIB_DIR}/common.sh"
+for d in "$DEPLOY_LIB_DIR" "/usr/local/lib/peekaboo/deploy" "/usr/local/lib/peekaboo"; do
+	if [ -d "$d" ]; then
+		if [ "$DRY_RUN" -eq 1 ]; then
+			printf '+ rmdir --ignore-fail-on-non-empty %q\n' "$d"
+		else
+			rmdir --ignore-fail-on-non-empty "$d" 2>/dev/null || true
+		fi
+	fi
+done
 run rm -rf "$BACKUP_HOOK_STATE"
 run rm -f "$BACKUP_HOOK_STATUS"
 if [ -d "$(dirname "$BACKUP_HOOK_STATUS")" ]; then
