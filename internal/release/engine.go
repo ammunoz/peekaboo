@@ -48,6 +48,12 @@ type Engine struct {
 	Log         func(format string, args ...any)
 	LockTimeout time.Duration
 
+	// Shutdown test seams; zero values use the production defaults.
+	SystemRunning       func(ctx context.Context) (string, error)
+	ShutdownWait        time.Duration
+	ShutdownStopTimeout time.Duration
+	ShutdownLockTimeout time.Duration
+
 	hook         func(step string) error
 	statusPoll   time.Duration
 	drainRefresh time.Duration
@@ -262,7 +268,7 @@ func (e *Engine) removeSignal(path, hookName string) error {
 // drainPending reports whether a release is waiting for the game to drain:
 // the drain file is configured, a release is waiting and no hold is set.
 func (e *Engine) drainPending(st *State) bool {
-	return e.Config.Game.DrainFile != "" && st != nil && st.Waiting != nil && !e.isHeld()
+	return e.Config.Game.DrainFile != "" && st != nil && st.Waiting != nil && !e.isHeld() && !e.isStopped()
 }
 
 func (e *Engine) drainFileFresh(path string, now time.Time) bool {
@@ -471,6 +477,15 @@ func (e *Engine) Apply(ctx context.Context, opts ApplyOptions) Result {
 }
 
 func (e *Engine) applyLocked(ctx context.Context, p Paths, st *State, opts ApplyOptions) (Result, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), nil
+	}
+	if e.isStopped() {
+		if err := e.removeSignal(e.Config.Game.DrainFile, "drain_remove"); err != nil {
+			return Result{}, err
+		}
+		return e.viewResult(st, ResultWaiting, ReasonStopped, "release is stopped", boolPtr(false)), nil
+	}
 	if st.Waiting == nil {
 		return e.viewResult(st, ResultIdle, "", "nothing waiting", boolPtr(false)), nil
 	}
@@ -535,6 +550,12 @@ func (e *Engine) Rollback(ctx context.Context, opts RollbackOptions) Result {
 }
 
 func (e *Engine) rollbackLocked(ctx context.Context, p Paths, st *State, opts RollbackOptions) (Result, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), nil
+	}
+	if e.isStopped() {
+		return e.viewResult(st, ResultRefused, ReasonStopped, "release is stopped", boolPtr(false)), nil
+	}
 	if e.isHeld() && !opts.OverrideHold {
 		return e.viewResult(st, ResultRefused, ReasonHeld, "release is held", boolPtr(false)), nil
 	}
@@ -590,6 +611,12 @@ func (e *Engine) Restart(ctx context.Context, opts RestartOptions) Result {
 }
 
 func (e *Engine) restartLocked(ctx context.Context, p Paths, st *State, opts RestartOptions) (Result, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), nil
+	}
+	if e.isStopped() {
+		return e.viewResult(st, ResultRefused, ReasonStopped, "release is stopped", boolPtr(false)), nil
+	}
 	if e.isHeld() {
 		return e.viewResult(st, ResultRefused, ReasonHeld, "release is held", boolPtr(false)), nil
 	}
@@ -669,6 +696,15 @@ func (e *Engine) Tick(ctx context.Context) Result {
 }
 
 func (e *Engine) tickLocked(ctx context.Context, p Paths, st *State) (Result, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), nil
+	}
+	if e.isStopped() {
+		if err := e.removeSignal(e.Config.Game.DrainFile, "drain_remove"); err != nil {
+			return Result{}, err
+		}
+		return e.stopWhileStopped(ctx, st, false, true), nil
+	}
 	if e.isHeld() {
 		if err := e.removeSignal(e.Config.Game.DrainFile, "drain_remove"); err != nil {
 			return Result{}, err
@@ -687,13 +723,22 @@ func (e *Engine) tickLocked(ctx context.Context, p Paths, st *State) (Result, er
 		if err := e.setDeployment(p, st.Current, "tick"); err != nil {
 			return Result{}, err
 		}
+		if e.isShuttingDown() {
+			return e.shutdownBlocked(st), nil
+		}
 		if err := r.Up(ctx, st.Current.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), nil
+			}
 			return Result{}, fmt.Errorf("start current release: %w", err)
 		}
 		if err := e.after("tick_up"); err != nil {
 			return Result{}, err
 		}
 		if err := r.Healthy(ctx, st.Current.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), nil
+			}
 			return Result{}, fmt.Errorf("current release is not healthy: %w", err)
 		}
 	}
@@ -749,6 +794,9 @@ func (e *Engine) successResult(kind string) string {
 }
 
 func (e *Engine) performSwitch(ctx context.Context, p Paths, st *State, t *Transaction, info RunningInfo, sess *drainSession, recheck bool) (Result, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), nil
+	}
 	if err := ctx.Err(); err != nil {
 		if rerr := sess.giveUp(st); rerr != nil {
 			return Result{}, rerr
@@ -824,46 +872,14 @@ func (e *Engine) performSwitch(ctx context.Context, p Paths, st *State, t *Trans
 		if err := e.after("restart_disable"); err != nil {
 			return Result{}, err
 		}
-		stopFileCreated := false
-		if e.Config.Game.StopFile != "" {
-			if err := CreateSignalFile(e.Config.Game.StopFile); err != nil {
-				return e.switchFailure(dctx, p, st, t, info, false, sess, "create stop file: "+err.Error())
-			}
-			stopFileCreated = true
-			if err := e.after("stop_file_create"); err != nil {
-				return Result{}, err
-			}
-		}
-		var stopErr error
-		_, werr := e.runner().WaitExit(dctx, info.ContainerID, e.Config.Game.StopTimeout)
-		if werr != nil {
-			stopErr = fmt.Errorf("wait for server exit: %w", werr)
-		}
-		if err := e.runner().Stop(dctx, e.Config.Game.StopTimeout); err != nil {
-			if stopErr == nil {
-				stopErr = fmt.Errorf("stop service: %w", err)
-			} else {
-				stopErr = fmt.Errorf("%v; stop service: %w", stopErr, err)
-			}
-		} else {
-			if err := e.after("stop"); err != nil {
-				return Result{}, err
-			}
+		stopErr, herr := e.stopContainer(dctx, info)
+		if herr != nil {
+			return Result{}, herr
 		}
 		if stopErr != nil {
-			if stopFileCreated {
-				if err := e.removeSignal(e.Config.Game.StopFile, "stop_file_remove"); err != nil {
-					return Result{}, err
-				}
-			}
 			return e.switchFailure(dctx, p, st, t, info, false, sess, stopErr.Error())
 		}
 		oldConfirmedStopped = true
-		if stopFileCreated {
-			if err := e.removeSignal(e.Config.Game.StopFile, "stop_file_remove"); err != nil {
-				return Result{}, err
-			}
-		}
 	}
 
 	// The old server is stopped (or was not running): remove the drain file
@@ -873,7 +889,13 @@ func (e *Engine) performSwitch(ctx context.Context, p Paths, st *State, t *Trans
 	}
 	sess.touched = false
 
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), nil
+	}
 	if err := e.runner().Up(dctx, t.To.ID); err != nil {
+		if e.isShuttingDown() {
+			return e.shutdownBlocked(st), nil
+		}
 		return e.switchFailure(dctx, p, st, t, info, oldConfirmedStopped, sess, "start new release failed: "+err.Error())
 	}
 	if err := e.after("up"); err != nil {
@@ -900,6 +922,9 @@ func (e *Engine) performSwitch(ctx context.Context, p Paths, st *State, t *Trans
 }
 
 func (e *Engine) switchFailure(dctx context.Context, p Paths, st *State, t *Transaction, info RunningInfo, oldConfirmedStopped bool, sess *drainSession, cause string) (Result, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), nil
+	}
 	from := t.From
 	if err := e.removeSignal(e.Config.Game.StopFile, "restore_stop_file"); err != nil {
 		return Result{}, err
@@ -930,13 +955,22 @@ func (e *Engine) switchFailure(dctx context.Context, p Paths, st *State, t *Tran
 		if err := e.removeSignal(e.Config.Game.DrainFile, "drain_remove"); err != nil {
 			return Result{}, err
 		}
+		if e.isShuttingDown() {
+			return e.shutdownBlocked(st), nil
+		}
 		if err := e.runner().Up(dctx, from.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), nil
+			}
 			return recordFromHealthy(false, fmt.Sprintf("%s; restoring release failed: %v", cause, err))
 		}
 		if err := e.after("restore_up"); err != nil {
 			return Result{}, err
 		}
 		if err := e.runner().Healthy(dctx, from.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), nil
+			}
 			return recordFromHealthy(false, fmt.Sprintf("%s; restored release is not healthy: %v", cause, err))
 		}
 		return recordFromHealthy(true, cause)
@@ -967,6 +1001,9 @@ func (e *Engine) switchFailure(dctx context.Context, p Paths, st *State, t *Tran
 			}
 		}
 		if err := e.runner().Healthy(dctx, from.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), nil
+			}
 			return recordFromHealthy(false, fmt.Sprintf("%s; restored release is not healthy: %v", cause, err))
 		}
 		return recordFromHealthy(true, cause)
@@ -979,13 +1016,22 @@ func (e *Engine) switchFailure(dctx context.Context, p Paths, st *State, t *Tran
 		if err := e.removeSignal(e.Config.Game.DrainFile, "drain_remove"); err != nil {
 			return Result{}, err
 		}
+		if e.isShuttingDown() {
+			return e.shutdownBlocked(st), nil
+		}
 		if err := e.runner().Up(dctx, from.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), nil
+			}
 			return recordFromHealthy(false, fmt.Sprintf("%s; restoring release failed: %v", cause, err))
 		}
 		if err := e.after("restore_up"); err != nil {
 			return Result{}, err
 		}
 		if err := e.runner().Healthy(dctx, from.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), nil
+			}
 			return recordFromHealthy(false, fmt.Sprintf("%s; restored release is not healthy: %v", cause, err))
 		}
 		return recordFromHealthy(true, cause)
@@ -1093,6 +1139,14 @@ func (e *Engine) status(ctx context.Context, inspect bool) Result {
 		game.HeldError = herr.Error()
 		msgs = append(msgs, "hold: "+herr.Error())
 	}
+	stopped, serr := e.stoppedState()
+	game.Stopped = stopped
+	if serr != nil {
+		game.Stopped = true
+		game.StoppedError = serr.Error()
+		msgs = append(msgs, "stopped: "+serr.Error())
+	}
+	r.Stopped = stopped
 	status := e.statusNow()
 	game.Status = &StatusReport{
 		Known:         status.Known,

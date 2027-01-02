@@ -43,6 +43,8 @@ var runVerbs = map[string]bool{
 	"discard":       true,
 	"hold-set":      true,
 	"hold-clear":    true,
+	"boot":          true,
+	"shutdown":      true,
 }
 
 var triggerVerbs = map[string]bool{
@@ -65,12 +67,15 @@ verbs:
   rollback --game G --server S [--if-drained] [--override-hold]
   restart --game G --server S [--force]
   discard --game G --server S
+  stop --game G --server S
+  start --game G --server S
   hold set|clear --game G --server S
   status --game G --server S
   probe --game G --server S
   adapter --game G --server S
   trigger VERB --game G --server S
-  pack [--server DIR] [--web DIR] [--commit C] [--metadata M] [--out FILE]
+  pack [--server DIR] [--web DIR] [--commit C] [--metadata M]
+       [--requires-addon-version V] [--requires-form ID:VERSION]... [--out FILE]
   run <game>.<server>.<verb>
 
 common flags: --game G --server S --json --config-dir DIR
@@ -237,7 +242,9 @@ type resultJSON struct {
 	Previous     *release.ReleaseRef `json:"previous"`
 	Waiting      *release.ReleaseRef `json:"waiting"`
 	Message      string              `json:"message"`
+	Stopped      bool                `json:"stopped,omitempty"`
 	Game         *release.GameReport `json:"game,omitempty"`
+	Warnings     []release.Warning   `json:"warnings,omitempty"`
 	InvocationID string              `json:"invocation_id,omitempty"`
 }
 
@@ -256,7 +263,9 @@ func wireResult(r release.Result) resultJSON {
 		Previous: r.Previous,
 		Waiting:  r.Waiting,
 		Message:  r.Message,
+		Stopped:  r.Stopped,
 		Game:     r.Game,
+		Warnings: r.Warnings,
 	}
 }
 
@@ -322,6 +331,16 @@ func releaseCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			func(e *release.Engine, f *releaseFlags) release.Result {
 				return e.Discard(ctx)
 			})
+	case "stop":
+		return releaseEngineCmd(ctx, "stop", args[1:], nil, nil, stdout, stderr,
+			func(e *release.Engine, f *releaseFlags) release.Result {
+				return e.SetStopped(ctx, true)
+			})
+	case "start":
+		return releaseEngineCmd(ctx, "start", args[1:], nil, nil, stdout, stderr,
+			func(e *release.Engine, f *releaseFlags) release.Result {
+				return e.SetStopped(ctx, false)
+			})
 	case "hold":
 		return releaseHoldCmd(ctx, args[1:], stdout, stderr)
 	case "status":
@@ -362,6 +381,21 @@ func releaseEngineCmd(ctx context.Context, verb string, args []string, extraVals
 	return emitResult(stdout, res)
 }
 
+func stageWarnings(ctx context.Context, cfg *release.Config, id string) []release.Warning {
+	manifest, err := release.LoadReleaseManifest(cfg, id)
+	if err != nil {
+		msg := "could not read release manifest: " + err.Error()
+		return []release.Warning{
+			{Code: release.WarningCouldNotCheckAddon, Message: msg},
+			{Code: release.WarningCouldNotCheckForms, Message: msg},
+		}
+	}
+	if manifest.Requires == nil {
+		return nil
+	}
+	return release.CheckWarnings(ctx, cfg, manifest.Requires)
+}
+
 func releaseStageCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	f, game, server, code, ok := parseVerbFlags("stage", args,
 		map[string]bool{"sha256": true, "file": true},
@@ -398,14 +432,16 @@ func releaseStageCmd(ctx context.Context, args []string, stdin io.Reader, stdout
 	if err != nil {
 		return emitResult(stdout, classifyStageError(err))
 	}
+	warnings := stageWarnings(ctx, cfg, ref.ID)
 	if f.flag("apply") {
 		ar := engineFactory(cfg).Apply(ctx, release.ApplyOptions{})
 		if ar.Release == nil {
 			ar.Release = ref
 		}
+		ar.Warnings = warnings
 		return emitResult(stdout, ar)
 	}
-	res := release.Result{Result: release.ResultStaged, Message: "release staged", Changed: boolPtr(true), Release: ref}
+	res := release.Result{Result: release.ResultStaged, Message: "release staged", Changed: boolPtr(true), Release: ref, Warnings: warnings}
 	if st, lerr := release.LoadState(release.NewPaths(cfg.Root)); lerr == nil {
 		res.Current = st.Current
 		res.Previous = st.Previous
@@ -480,6 +516,12 @@ func buildProbe(cfg *release.Config, now time.Time) ops.Probe {
 		if st.LastResult != nil {
 			details = append(details, formatLastResult(st.LastResult))
 		}
+	}
+	stopped, serr := release.StoppedState(cfg)
+	if serr != nil {
+		details = append(details, "stopped: "+serr.Error())
+	} else if stopped {
+		details = append(details, "game is stopped on purpose (deliberate stop; release start clears it)")
 	}
 	p.Detail = strings.Join(details, "; ")
 	return p
@@ -584,7 +626,7 @@ func adapterTOML(cfg *release.Config, configDir, ctl string) string {
 		return []string{ctl, "release", "trigger", verb, "--game", cfg.GameID, "--server", cfg.ServerID}
 	}
 	writableSet := map[string]bool{cfg.Root: true}
-	for _, p := range []string{cfg.HoldFile, cfg.LockFile} {
+	for _, p := range []string{cfg.HoldFile, cfg.LockFile, cfg.StoppedFile} {
 		if p != "" {
 			writableSet[filepath.Dir(p)] = true
 		}
@@ -621,7 +663,8 @@ func adapterTOML(cfg *release.Config, configDir, ctl string) string {
 
 func releasePackCmd(args []string, stdout, stderr io.Writer) int {
 	f, err := parseReleaseArgs(args,
-		map[string]bool{"server": true, "web": true, "commit": true, "metadata": true, "out": true},
+		map[string]bool{"server": true, "web": true, "commit": true, "metadata": true, "out": true,
+			"requires-addon-version": true, "requires-form": true},
 		map[string]bool{})
 	if err != nil {
 		fmt.Fprintf(stderr, "peekaboo-ctl release pack: %v\n", err)
@@ -636,11 +679,43 @@ func releasePackCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "peekaboo-ctl release pack: --server is required")
 		return 2
 	}
+	var requires *release.Requires
+	requireAddon := f.value("requires-addon-version")
+	requireForms := f.vals["requires-form"]
+	if requireAddon != "" || len(requireForms) > 0 {
+		if requireAddon == "" {
+			fmt.Fprintln(stderr, "peekaboo-ctl release pack: --requires-form requires --requires-addon-version")
+			return 2
+		}
+		if len(f.vals["requires-addon-version"]) > 1 {
+			fmt.Fprintln(stderr, "peekaboo-ctl release pack: --requires-addon-version may be given only once")
+			return 2
+		}
+		requires = &release.Requires{AddonVersion: requireAddon, Forms: make([]release.RequireForm, 0, len(requireForms))}
+		for _, raw := range requireForms {
+			id, verRaw, ok := strings.Cut(raw, ":")
+			if !ok || id == "" || verRaw == "" || strings.Contains(verRaw, ":") || strings.Trim(verRaw, "0123456789") != "" {
+				fmt.Fprintf(stderr, "peekaboo-ctl release pack: --requires-form %q must be ID:VERSION\n", raw)
+				return 2
+			}
+			ver, err := strconv.Atoi(verRaw)
+			if err != nil {
+				fmt.Fprintf(stderr, "peekaboo-ctl release pack: --requires-form %q: invalid version\n", raw)
+				return 2
+			}
+			requires.Forms = append(requires.Forms, release.RequireForm{ID: id, Version: ver})
+		}
+		if err := release.ValidateRequires(requires); err != nil {
+			fmt.Fprintf(stderr, "peekaboo-ctl release pack: requires: %v\n", err)
+			return 2
+		}
+	}
 	opts := release.PackOptions{
 		ServerDir: serverDir,
 		WebDir:    f.value("web"),
 		Commit:    f.value("commit"),
 		Metadata:  f.value("metadata"),
+		Requires:  requires,
 	}
 	out := f.value("out")
 	if out == "" {
@@ -848,6 +923,10 @@ func releaseRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 			res = e.SetHold(ctx, true)
 		case "hold-clear":
 			res = e.SetHold(ctx, false)
+		case "boot":
+			res = e.Boot(ctx)
+		case "shutdown":
+			res = e.Shutdown(ctx)
 		}
 	}
 	wire := wireResult(res)

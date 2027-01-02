@@ -189,6 +189,80 @@ else
   bad "publish release: existing highest release"
 fi
 
+# ---------------------------------------------------------------------------
+# Host template release gate deploy verb (one-command stage --apply).
+# ---------------------------------------------------------------------------
+gate_bin="$WORKROOT/gate-bin"
+mkdir -p "$gate_bin"
+cat > "$gate_bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SUDO_LOG"
+if [ -n "${STUB_CAPTURE_STDIN:-}" ]; then
+  cat > "$STUB_CAPTURE_STDIN"
+fi
+if [ -n "${STUB_SUDO_OUT:-}" ]; then
+  printf '%s\n' "$STUB_SUDO_OUT"
+fi
+exit "${STUB_SUDO_RC:-0}"
+EOF
+chmod +x "$gate_bin/sudo"
+SUDO_LOG="$WORKROOT/gate-sudo.log"
+
+run_template_gate() {
+  local cmd="$1"
+  shift
+  env -u SSH_ORIGINAL_COMMAND PATH="$gate_bin:$PATH" SUDO_LOG="$SUDO_LOG" \
+    SSH_ORIGINAL_COMMAND="$cmd" "$@" bash "$ROOT/deploy/host-template/release-gate"
+}
+
+deploy_case() {
+  local desc="$1" rc_expected="$2" out_expected="$3"
+  local rc=0 out
+  : > "$SUDO_LOG"
+  out="$(STUB_SUDO_RC="$rc_expected" STUB_SUDO_OUT="$out_expected" \
+    run_template_gate "deploy my-game prod-1" 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq "$rc_expected" ] && [ "$out" = "$out_expected" ] &&
+    [ "$(cat "$SUDO_LOG")" = "-n /usr/local/bin/peekaboo-ctl release stage --game my-game --server prod-1 --apply" ]; then
+    ok "release gate deploy: $desc"
+  else
+    bad "release gate deploy: $desc (rc=$rc out='$out' call='$(cat "$SUDO_LOG")')"
+  fi
+}
+
+deploy_case applied 0 '{"schema":1,"result":"applied"}'
+deploy_case waiting 4 '{"schema":1,"result":"waiting","reason":"game_running"}'
+deploy_case failed 5 '{"schema":1,"result":"failed_rolled_back"}'
+deploy_case rejected 7 '{"schema":1,"result":"rejected"}'
+
+printf 'deploy-archive-bytes\n' > "$WORKROOT/deploy-archive"
+rc=0
+: > "$SUDO_LOG"
+STUB_CAPTURE_STDIN="$WORKROOT/deploy-stdin.captured" \
+  run_template_gate "deploy my-game prod-1" < "$WORKROOT/deploy-archive" > "$WORKROOT/deploy.out" 2>/dev/null || rc=$?
+if [ "$rc" -eq 0 ] && cmp -s "$WORKROOT/deploy-archive" "$WORKROOT/deploy-stdin.captured"; then
+  ok "release gate deploy forwards archive stdin unchanged"
+else
+  bad "release gate deploy did not forward stdin (rc=$rc)"
+fi
+
+for bad_cmd in "deploy my-game" "deploy my-game prod-1 extra" "deploy my-game prod-1 --apply" "deploy My-Game prod-1"; do
+  rc=0
+  : > "$SUDO_LOG"
+  run_template_gate "$bad_cmd" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 2 ] && [ ! -s "$SUDO_LOG" ]; then
+    ok "release gate deploy rejects: $bad_cmd"
+  else
+    bad "release gate deploy rejects: $bad_cmd (rc=$rc sudo=$(cat "$SUDO_LOG"))"
+  fi
+done
+
+if grep -qxF 'deploy ALL=(root) NOPASSWD: /usr/local/bin/peekaboo-ctl release stage --game my-game --server prod-1 --apply' \
+  "$ROOT/deploy/host-template/release-gate.sudoers"; then
+  ok "release gate sudoers has the exact deploy command"
+else
+  bad "release gate sudoers is missing the exact deploy command"
+fi
+
 if [ "$fail_count" -ne 0 ]; then
   echo "$fail_count test(s) failed, $pass_count passed" >&2
   exit 1

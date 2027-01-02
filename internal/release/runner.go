@@ -147,9 +147,9 @@ func (r *composeRunner) composeArgv() []string {
 	if _, err := os.Stat(r.paths.EnvFile()); err == nil {
 		argv = append(argv, "--env-file", r.paths.EnvFile())
 	} else {
-		// Compose resolves every variable in the file even for ps and stop, so
-		// a required GAME_RELEASE_ID needs a value before the first release.
-		// Up never gets here: it refuses to run without release.env.
+		// Compose resolves every variable in the file even for ps and stop.
+		// Keep a fallback ID for templates that still require one before the
+		// first release; Up never gets here because it refuses without release.env.
 		argv = append([]string{"/usr/bin/env", "GAME_RELEASE_ID=none"}, argv...)
 	}
 	for _, f := range r.cfg.Compose.Files {

@@ -1,0 +1,43 @@
+[Unit]
+Description=Peekaboo game clean shutdown (%i)
+# Stop the game before Docker and, when Peekaboo runs as a native service, before
+# peekaboo.service so it can still record the game's goodbye as a clean stop.
+After=docker.service peekaboo.service
+Before=shutdown.target reboot.target halt.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+RemainAfterExit=yes
+# %i is <game>.<server>. boot removes the shutdown flag after boot; shutdown
+# stops the game cleanly only while the host is shutting down.
+ExecStart=/usr/local/bin/peekaboo-ctl release run %i.boot
+ExecStop=/usr/local/bin/peekaboo-ctl release run %i.shutdown
+TimeoutStopSec=40s
+
+# Hardening. Same sandboxing as peekaboo-release@.service: the tool needs the
+# Docker socket, writes state under /var/lib/peekaboo-releases and signal and
+# shutdown-flag files under /run (including game-owned folders, so
+# CAP_DAC_OVERRIDE is kept). If a release config uses another root or signal
+# folder, add it to ReadWritePaths in a drop-in (systemctl edit
+# peekaboo-release-shutdown@.service).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+AmbientCapabilities=
+ReadWritePaths=/run /var/lib/peekaboo-releases
+
+[Install]
+WantedBy=multi-user.target

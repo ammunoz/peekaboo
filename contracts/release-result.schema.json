@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://peekaboo.local/contracts/release-result.schema.json",
   "title": "peekaboo-ctl release result",
-  "description": "One-line JSON printed by peekaboo-ctl release commands and stored by release run. Full CLI results include every field from schema through message; game is present for status; invocation_id is present in the per-invocation result file written by release run. When release trigger times out waiting for the unit it prints only {\"schema\":1,\"result\":\"started\"}.",
+  "description": "One-line JSON printed by peekaboo-ctl release commands and stored by release run. Full CLI results include every field from schema through message; game is present for status; invocation_id is present in the per-invocation result file written by release run. When release trigger times out waiting for the unit it prints only {\"schema\":1,\"result\":\"started\"}. warnings is present only on release stage results (including stage --apply and gate deploy) when the staged archive has requires and a check reports a warning; trigger and timer results never include it.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "result"],
@@ -18,6 +18,7 @@
         "idle",
         "status",
         "started",
+        "stopped",
         "error",
         "refused",
         "waiting",
@@ -34,6 +35,7 @@
         "unknown_state",
         "drain_unconfirmed",
         "held",
+        "stopped",
         "release_waiting",
         "no_previous",
         "previous_incomplete"
@@ -45,6 +47,7 @@
     "previous": { "$ref": "#/$defs/releaseRef" },
     "waiting": { "$ref": "#/$defs/releaseRef" },
     "message": { "type": "string" },
+    "stopped": { "type": "boolean" },
     "game": {
       "type": "object",
       "additionalProperties": false,
@@ -52,6 +55,8 @@
       "properties": {
         "held": { "type": "boolean" },
         "held_error": { "type": "string" },
+        "stopped": { "type": "boolean" },
+        "stopped_error": { "type": "string" },
         "running": { "type": ["boolean", "null"] },
         "running_release": { "type": "string" },
         "restart_policy": { "type": "string" },
@@ -69,6 +74,18 @@
             "build_id": { "type": "string" },
             "reason": { "type": "string" }
           }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "enum": ["addon_version_too_old", "form_not_registered", "could_not_check_addon", "could_not_check_forms"] },
+          "message": { "type": "string" }
         }
       }
     },

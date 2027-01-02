@@ -64,29 +64,33 @@ type ComposeConfig struct {
 
 // Config is a validated release configuration for one game and server.
 type Config struct {
-	GameID   string        `toml:"game_id"`
-	ServerID string        `toml:"server_id"`
-	Root     string        `toml:"root"`
-	LockFile string        `toml:"lock_file"`
-	HoldFile string        `toml:"hold_file"`
-	Keep     int           `toml:"keep"`
-	Web      bool          `toml:"web"`
-	Limits   Limits        `toml:"limits"`
-	Game     GameConfig    `toml:"game"`
-	Compose  ComposeConfig `toml:"compose"`
+	GameID          string        `toml:"game_id"`
+	ServerID        string        `toml:"server_id"`
+	Root            string        `toml:"root"`
+	LockFile        string        `toml:"lock_file"`
+	HoldFile        string        `toml:"hold_file"`
+	StoppedFile     string        `toml:"stopped_file"`
+	WarningsCommand []string      `toml:"warnings_command"`
+	Keep            int           `toml:"keep"`
+	Web             bool          `toml:"web"`
+	Limits          Limits        `toml:"limits"`
+	Game            GameConfig    `toml:"game"`
+	Compose         ComposeConfig `toml:"compose"`
 }
 
 type rawConfig struct {
-	GameID   string     `toml:"game_id"`
-	ServerID string     `toml:"server_id"`
-	Root     string     `toml:"root"`
-	LockFile string     `toml:"lock_file"`
-	HoldFile string     `toml:"hold_file"`
-	Keep     int        `toml:"keep"`
-	Web      bool       `toml:"web"`
-	Limits   rawLimits  `toml:"limits"`
-	Game     rawGame    `toml:"game"`
-	Compose  rawCompose `toml:"compose"`
+	GameID          string     `toml:"game_id"`
+	ServerID        string     `toml:"server_id"`
+	Root            string     `toml:"root"`
+	LockFile        string     `toml:"lock_file"`
+	HoldFile        string     `toml:"hold_file"`
+	StoppedFile     string     `toml:"stopped_file"`
+	WarningsCommand []string   `toml:"warnings_command"`
+	Keep            int        `toml:"keep"`
+	Web             bool       `toml:"web"`
+	Limits          rawLimits  `toml:"limits"`
+	Game            rawGame    `toml:"game"`
+	Compose         rawCompose `toml:"compose"`
 }
 
 type rawLimits struct {
@@ -137,13 +141,15 @@ func ParseConfig(data []byte) (*Config, error) {
 	}
 
 	cfg := &Config{
-		GameID:   raw.GameID,
-		ServerID: raw.ServerID,
-		Root:     raw.Root,
-		LockFile: raw.LockFile,
-		HoldFile: raw.HoldFile,
-		Keep:     raw.Keep,
-		Web:      true,
+		GameID:          raw.GameID,
+		ServerID:        raw.ServerID,
+		Root:            raw.Root,
+		LockFile:        raw.LockFile,
+		HoldFile:        raw.HoldFile,
+		StoppedFile:     raw.StoppedFile,
+		WarningsCommand: raw.WarningsCommand,
+		Keep:            raw.Keep,
+		Web:             true,
 		Limits: Limits{
 			ArchiveBytes: raw.Limits.ArchiveBytes,
 			FileBytes:    raw.Limits.FileBytes,
@@ -173,6 +179,9 @@ func ParseConfig(data []byte) (*Config, error) {
 	}
 	if cfg.HoldFile == "" {
 		cfg.HoldFile = filepath.Join(cfg.Root, "hold")
+	}
+	if cfg.StoppedFile == "" {
+		cfg.StoppedFile = filepath.Join(filepath.Dir(cfg.HoldFile), "stopped")
 	}
 	if !md.IsDefined("keep") {
 		cfg.Keep = defaultKeep
@@ -228,6 +237,9 @@ func ParseConfig(data []byte) (*Config, error) {
 		}
 	}
 
+	if md.IsDefined("warnings_command") && len(cfg.WarningsCommand) == 0 {
+		return nil, fmt.Errorf("release config: warnings_command must not be empty")
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -274,6 +286,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := validAbsPath("hold_file", c.HoldFile); err != nil {
+		return err
+	}
+	if err := validAbsPath("stopped_file", c.StoppedFile); err != nil {
 		return err
 	}
 	if c.Keep < 1 || c.Keep > 50 {
@@ -326,6 +341,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Game.StopFile != "" {
 		if err := validAbsPath("game.stop_file", c.Game.StopFile); err != nil {
+			return err
+		}
+	}
+	if len(c.WarningsCommand) > 0 {
+		if err := validArgv("warnings_command", c.WarningsCommand); err != nil {
 			return err
 		}
 	}

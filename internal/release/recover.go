@@ -17,6 +17,9 @@ func (e *Engine) recoverTerminal(ctx context.Context, p Paths, st *State, t *Tra
 // recoverLocked resolves an interrupted transaction, restores leftover signal
 // files, and keeps the link and release.env aligned with the current release.
 func (e *Engine) recoverLocked(ctx context.Context, p Paths, st *State) (Result, bool, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), true, nil
+	}
 	// A pending drain request stays while a release waits. Recovering a
 	// transaction may start a server, so it removes the drain file.
 	if st.Transaction != nil || !e.drainPending(st) {
@@ -26,6 +29,9 @@ func (e *Engine) recoverLocked(ctx context.Context, p Paths, st *State) (Result,
 	}
 	if err := e.removeSignal(e.Config.Game.StopFile, "recover_stop_remove"); err != nil {
 		return Result{}, false, err
+	}
+	if e.isStopped() {
+		return e.recoverStopped(ctx, p, st)
 	}
 	if st.Transaction == nil {
 		if err := e.setDeployment(p, st.Current, "recover"); err != nil {
@@ -76,6 +82,9 @@ func (e *Engine) recoverLocked(ctx context.Context, p Paths, st *State) (Result,
 }
 
 func (e *Engine) recoverRestoreFrom(ctx context.Context, p Paths, st *State, t *Transaction, info RunningInfo) (Result, bool, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), true, nil
+	}
 	from := t.From
 	if from == nil {
 		if info.Running {
@@ -94,13 +103,22 @@ func (e *Engine) recoverRestoreFrom(ctx context.Context, p Paths, st *State, t *
 	if err := e.setDeployment(p, from, "recover"); err != nil {
 		return Result{}, false, err
 	}
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), true, nil
+	}
 	if err := e.runner().Up(ctx, from.ID); err != nil {
+		if e.isShuttingDown() {
+			return e.shutdownBlocked(st), true, nil
+		}
 		return e.recoverTerminal(ctx, p, st, t, ResultRollbackFailed, fmt.Sprintf("recovery: restore release failed: %v", err))
 	}
 	if err := e.after("recover_up"); err != nil {
 		return Result{}, false, err
 	}
 	if err := e.runner().Healthy(ctx, from.ID); err != nil {
+		if e.isShuttingDown() {
+			return e.shutdownBlocked(st), true, nil
+		}
 		return e.recoverTerminal(ctx, p, st, t, ResultRollbackFailed, fmt.Sprintf("recovery: restored release is not healthy: %v", err))
 	}
 	return e.resolveInterruptedRestore(p, st, t)
@@ -251,6 +269,9 @@ func (e *Engine) recoverFinishForward(p Paths, st *State, t *Transaction) (Resul
 }
 
 func (e *Engine) recoverRestart(ctx context.Context, p Paths, st *State, t *Transaction, info RunningInfo) (Result, bool, error) {
+	if e.isShuttingDown() {
+		return e.shutdownBlocked(st), true, nil
+	}
 	ref := t.To
 	if err := e.setDeployment(p, ref, "recover_commit"); err != nil {
 		return Result{}, false, err
@@ -270,13 +291,22 @@ func (e *Engine) recoverRestart(ctx context.Context, p Paths, st *State, t *Tran
 		}
 	}
 	if !healthy {
+		if e.isShuttingDown() {
+			return e.shutdownBlocked(st), true, nil
+		}
 		if err := e.runner().Up(ctx, ref.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), true, nil
+			}
 			return e.recoverTerminal(ctx, p, st, t, ResultRollbackFailed, fmt.Sprintf("recovery: restart release failed: %v", err))
 		}
 		if err := e.after("recover_up"); err != nil {
 			return Result{}, false, err
 		}
 		if err := e.runner().Healthy(ctx, ref.ID); err != nil {
+			if e.isShuttingDown() {
+				return e.shutdownBlocked(st), true, nil
+			}
 			return e.recoverTerminal(ctx, p, st, t, ResultRollbackFailed, fmt.Sprintf("recovery: restarted release is not healthy: %v", err))
 		}
 	}
@@ -294,6 +324,54 @@ func (e *Engine) recoverRestart(ctx context.Context, p Paths, st *State, t *Tran
 	}
 	if err := e.prune(p, st); err != nil && errors.Is(err, errHookStop) {
 		return Result{}, false, err
+	}
+	return Result{}, false, nil
+}
+
+// recoverStopped resolves an interrupted transaction while a deliberate stop is
+// set without starting any release, and ensures a running container is stopped
+// and the deployment links match the current release.
+func (e *Engine) recoverStopped(ctx context.Context, p Paths, st *State) (Result, bool, error) {
+	r := e.runner()
+	info, err := r.Inspect(ctx)
+	if err != nil {
+		return Result{}, false, fmt.Errorf("recovery: inspect service: %w", err)
+	}
+	if info.Running {
+		if info.ContainerID == "" {
+			return Result{}, false, errors.New("recovery: running container has no id")
+		}
+		dctx, cancel := e.detach(ctx)
+		defer cancel()
+		stopErr, herr := e.stopContainer(dctx, info)
+		if herr != nil {
+			return Result{}, false, herr
+		}
+		if stopErr != nil {
+			return Result{}, false, fmt.Errorf("recovery: stop server: %w; stop is recorded", stopErr)
+		}
+	}
+	var terminal *Result
+	if st.Transaction != nil {
+		res, stop, err := e.resolveInterruptedRestore(p, st, st.Transaction)
+		if err != nil {
+			return Result{}, false, err
+		}
+		if stop {
+			terminal = &res
+		}
+	}
+	if err := e.setDeployment(p, st.Current, "recover"); err != nil {
+		return Result{}, false, err
+	}
+	if err := e.prune(p, st); err != nil {
+		if errors.Is(err, errHookStop) {
+			return Result{}, false, err
+		}
+		e.logf("prune releases: %v", err)
+	}
+	if terminal != nil {
+		return *terminal, true, nil
 	}
 	return Result{}, false, nil
 }

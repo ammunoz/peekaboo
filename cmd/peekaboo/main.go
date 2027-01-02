@@ -35,6 +35,8 @@ func run(args []string) int {
 		return serverCmd(ctx, args[1:], os.Stdout, os.Stderr)
 	case "manifest":
 		return manifestCmdWithStdin(ctx, args[1:], os.Stdin, os.Stdout, os.Stderr)
+	case "release-info":
+		return releaseInfoCmd(ctx, args[1:], os.Stdout, os.Stderr)
 	case "list-servers":
 		return listServersCmd(ctx, args[1:], os.Stdout, os.Stderr)
 	case "doctor":
@@ -67,6 +69,7 @@ commands:
   server status  show a registered game server's live status
   manifest add   validate and register a peekaboo.json for a game
   manifest check check a peekaboo.json against a database without changing it
+  release-info   print the service version and registered forms as JSON for a game
   list-servers   list registered game servers
   doctor         check a game project's manifest, key file and service health
   backup         take a compressed, verified SQLite backup (backup verify --file PATH)

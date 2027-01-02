@@ -55,6 +55,7 @@ dist: web
 			deploy/docker/peekaboo-backup-hook.timer \
 			deploy/systemd/peekaboo-release@.service \
 			deploy/systemd/peekaboo-release-tick@.timer \
+			deploy/systemd/peekaboo-release-shutdown@.service \
 			deploy/install-docker-host.sh \
 			deploy/uninstall-docker-host.sh \
 			deploy/update-host-tools.sh \
@@ -79,7 +80,7 @@ addon-archive:
 	mkdir -p dist; \
 	zip="dist/peekaboo-addon-$(VERSION).zip"; \
 	git archive --format=zip -o "$$zip" HEAD addons/peekaboo; \
-	python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); names = z.namelist(); need = ["addons/peekaboo/LICENSE", "addons/peekaboo/README.md", "addons/peekaboo/core/build_info.gd"]; missing = [n for n in need if n not in names]; sys.exit("error: addon archive is missing " + ", ".join(missing)) if missing else None; data = z.read("addons/peekaboo/core/build_info.gd"); sys.exit("error: addon archive still contains $$Format; archive a commit, not a tree") if b"$$Format" in data else None' "$$zip"; \
+	python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); names = z.namelist(); seen = set(names); need = ["addons/peekaboo/LICENSE", "addons/peekaboo/README.md", "addons/peekaboo/core/build_info.gd"] + [n + ".uid" for n in names if n.startswith("addons/peekaboo/") and n.endswith(".gd")]; missing = [n for n in need if n not in seen]; sys.exit("error: addon archive is missing " + ", ".join(missing)) if missing else None; data = z.read("addons/peekaboo/core/build_info.gd"); sys.exit("error: addon archive still contains $$Format; archive a commit, not a tree") if b"$$Format" in data else None' "$$zip"; \
 	(cd dist && sha256sum "peekaboo-addon-$(VERSION).zip" > "peekaboo-addon-$(VERSION).zip.sha256")
 
 web:

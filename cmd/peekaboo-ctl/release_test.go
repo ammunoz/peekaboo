@@ -33,6 +33,7 @@ type cliFakeRunner struct {
 	broken     map[string]bool
 	upErr      error
 	healthyErr error
+	stopCalls  int
 }
 
 func newCLIFakeRunner(stopFile string) *cliFakeRunner {
@@ -79,6 +80,7 @@ func (f *cliFakeRunner) WaitExit(ctx context.Context, containerID string, timeou
 func (f *cliFakeRunner) Stop(ctx context.Context, timeout time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.stopCalls++
 	if f.exists {
 		f.running = false
 	}
@@ -177,13 +179,18 @@ health_timeout = "6s"
 	oldTimeout := triggerTimeout
 	oldPoll := triggerPoll
 	oldSystemctl := systemctlBin
+	oldShutdownDir := release.ShutdownFlagDir
+	oldSystemctlPath := release.SystemctlPath
 	engineFactory = func(c *release.Config) *release.Engine {
 		e := release.NewEngine(c)
 		e.Runner = fake
 		e.LockTimeout = 80 * time.Millisecond
 		e.Log = func(string, ...any) {}
+		e.ShutdownWait = time.Millisecond
+		e.ShutdownLockTimeout = 20 * time.Millisecond
 		return e
 	}
+	release.ShutdownFlagDir = filepath.Join(base, "run", "peekaboo-release")
 	releaseRunDir = filepath.Join(base, "run-ctl", "release")
 	triggerRequireRoot = false
 	triggerTimeout = 100 * time.Millisecond
@@ -195,6 +202,8 @@ health_timeout = "6s"
 		triggerTimeout = oldTimeout
 		triggerPoll = oldPoll
 		systemctlBin = oldSystemctl
+		release.ShutdownFlagDir = oldShutdownDir
+		release.SystemctlPath = oldSystemctlPath
 	})
 	env := &releaseEnv{t: t, base: base, configDir: configDir, cfg: cfg, fake: fake, runnerDir: releaseRunDir}
 	env.setStatus(0, true, "1.0", "build-1")
@@ -785,6 +794,102 @@ func TestReleaseRunWritesResultFile(t *testing.T) {
 	}
 }
 
+func TestReleaseRunBootAndShutdownVerbs(t *testing.T) {
+	env := setupReleaseEnv(t)
+	baseArgs := []string{"--game", "minimal-game", "--server", "prod-1", "--config-dir", env.configDir}
+
+	// First deploy a release so shutdown has a running game to stop.
+	archive, _ := env.pack("abcdef1234567", "first", "server-first", "<h1>first</h1>")
+	if code, _, errOut := runReleaseCmd(t, string(archive), append([]string{"stage"}, baseArgs...)...); code != 0 {
+		t.Fatalf("stage = %d %s", code, errOut)
+	}
+	if code, out, errOut := runReleaseCmd(t, "", append([]string{"apply"}, baseArgs...)...); code != 0 {
+		t.Fatalf("apply = %d %s %s", code, out, errOut)
+	}
+	flagPath := release.ShutdownFlagPath(env.cfg)
+
+	// shutdown is a no-op unless systemctl reports exactly "stopping".
+	release.SystemctlPath = scriptFile(t, "printf 'running\n'\nexit 0\n")
+	stops := env.fake.stopCalls
+	code, out, errOut := runReleaseCmd(t, "", "run", "minimal-game.prod-1.shutdown", "--config-dir", env.configDir)
+	if code != 0 || out != "" || errOut != "" {
+		t.Fatalf("run shutdown running = %d %q %q", code, out, errOut)
+	}
+	if env.fake.stopCalls != stops {
+		t.Fatalf("shutdown while running called Stop")
+	}
+	if _, err := os.Lstat(flagPath); !os.IsNotExist(err) {
+		t.Fatalf("shutdown while running wrote flag: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(releaseRunDir, "minimal-game.prod-1.shutdown.json"))
+	if err != nil {
+		t.Fatalf("shutdown result file: %v", err)
+	}
+	validateResultJSON(t, string(raw))
+	if r := decodeResult(t, string(raw)); r.Result != release.ResultIdle || r.Changed {
+		t.Fatalf("shutdown no-op result = %+v", r)
+	}
+
+	// With systemctl stating "stopping" (even with its non-zero exit status) the
+	// flag is written and the container is stopped.
+	release.SystemctlPath = scriptFile(t, "printf 'stopping\n'\nexit 1\n")
+	code, _, errOut = runReleaseCmd(t, "", "run", "minimal-game.prod-1.shutdown", "--config-dir", env.configDir)
+	if code != 0 || errOut != "" {
+		t.Fatalf("run shutdown stopping = %d %q", code, errOut)
+	}
+	if env.fake.stopCalls != stops+1 {
+		t.Fatalf("shutdown stop calls = %d, want %d", env.fake.stopCalls, stops+1)
+	}
+	if _, err := os.Lstat(flagPath); err != nil {
+		t.Fatalf("shutdown flag missing: %v", err)
+	}
+	raw, err = os.ReadFile(filepath.Join(releaseRunDir, "minimal-game.prod-1.shutdown.json"))
+	if err != nil {
+		t.Fatalf("shutdown result file: %v", err)
+	}
+	validateResultJSON(t, string(raw))
+	if r := decodeResult(t, string(raw)); r.Result != release.ResultIdle || !r.Changed {
+		t.Fatalf("shutdown result = %+v", r)
+	}
+	if _, running, _ := env.fake.runningReleaseForTest(); running {
+		t.Fatalf("game still running after shutdown")
+	}
+
+	// boot removes the flag and writes its result file without running recovery.
+	code, _, errOut = runReleaseCmd(t, "", "run", "minimal-game.prod-1.boot", "--config-dir", env.configDir)
+	if code != 0 || errOut != "" {
+		t.Fatalf("run boot = %d %q", code, errOut)
+	}
+	if _, err := os.Lstat(flagPath); !os.IsNotExist(err) {
+		t.Fatalf("boot left flag: %v", err)
+	}
+	raw, err = os.ReadFile(filepath.Join(releaseRunDir, "minimal-game.prod-1.boot.json"))
+	if err != nil {
+		t.Fatalf("boot result file: %v", err)
+	}
+	validateResultJSON(t, string(raw))
+	if r := decodeResult(t, string(raw)); r.Result != release.ResultIdle || !r.Changed {
+		t.Fatalf("boot result = %+v", r)
+	}
+	// boot with no flag is a no-op.
+	code, _, _ = runReleaseCmd(t, "", "run", "minimal-game.prod-1.boot", "--config-dir", env.configDir)
+	if code != 0 {
+		t.Fatalf("second boot = %d", code)
+	}
+	raw, _ = os.ReadFile(filepath.Join(releaseRunDir, "minimal-game.prod-1.boot.json"))
+	if r := decodeResult(t, string(raw)); r.Result != release.ResultIdle || r.Changed {
+		t.Fatalf("second boot result = %+v", r)
+	}
+
+	// boot and shutdown are run verbs, not trigger verbs.
+	if code, _, _ := runReleaseCmd(t, "", "trigger", "boot", "--game", "minimal-game", "--server", "prod-1"); code != 2 {
+		t.Fatalf("trigger boot = %d, want 2", code)
+	}
+	if code, _, _ := runReleaseCmd(t, "", "trigger", "shutdown", "--game", "minimal-game", "--server", "prod-1"); code != 2 {
+		t.Fatalf("trigger shutdown = %d, want 2", code)
+	}
+}
+
 func TestReleasePackCLI(t *testing.T) {
 	serverDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(serverDir, "game"), []byte("server"), 0o755); err != nil {
@@ -1014,7 +1119,7 @@ func TestReleaseResultContractAllShapes(t *testing.T) {
 	results := []string{
 		release.ResultStaged, release.ResultApplied, release.ResultRolledBack, release.ResultRestarted,
 		release.ResultDiscarded, release.ResultIdle, release.ResultStatus, release.ResultStarted,
-		release.ResultError, release.ResultRefused, release.ResultWaiting, release.ResultFailedRolledBack,
+		release.ResultStopped, release.ResultError, release.ResultRefused, release.ResultWaiting, release.ResultFailedRolledBack,
 		release.ResultRollbackFailed, release.ResultRejected, release.ResultBusy,
 	}
 	for _, res := range results {
@@ -1028,6 +1133,17 @@ func TestReleaseResultContractAllShapes(t *testing.T) {
 		}
 		validateAgainstSchema(t, schemaPath, data)
 	}
+	// Stopped result with reason stopped and top-level/game stopped fields.
+	stoppedResult := release.Result{
+		Result: release.ResultWaiting, Reason: release.ReasonStopped, Message: "stop is recorded",
+		Changed: boolPtr(false), Stopped: true,
+		Game: &release.GameReport{Stopped: true, StoppedError: "stopped check failed"},
+	}
+	stoppedData, _ := json.Marshal(wireResult(stoppedResult))
+	validateAgainstSchema(t, schemaPath, stoppedData)
+	stoppedOK := release.Result{Result: release.ResultStopped, Stopped: true, Changed: boolPtr(true)}
+	stoppedOKData, _ := json.Marshal(wireResult(stoppedOK))
+	validateAgainstSchema(t, schemaPath, stoppedOKData)
 	// Error result with null references and no game.
 	data, _ := json.Marshal(wireResult(errorResult("boom")))
 	validateAgainstSchema(t, schemaPath, data)
@@ -1064,5 +1180,140 @@ func TestReleaseResultContractAllShapes(t *testing.T) {
 	validateSchemaValue(schemaMap, val, schemaMap, "$", &errs)
 	if len(errs) == 0 {
 		t.Fatal("schema validator accepted invalid result")
+	}
+}
+
+func TestReleaseStopStartJSONAndExitCodes(t *testing.T) {
+	env := setupReleaseEnv(t)
+	baseArgs := []string{"--game", "minimal-game", "--server", "prod-1", "--config-dir", env.configDir}
+
+	archive, _ := env.pack("abcdef1234567", "first", "server-first", "<h1>first</h1>")
+	if code, _, errOut := runReleaseCmd(t, string(archive), append([]string{"stage"}, baseArgs...)...); code != 0 {
+		t.Fatalf("stage = %d %s", code, errOut)
+	}
+	code, out, errOut := runReleaseCmd(t, "", append([]string{"apply"}, baseArgs...)...)
+	if code != 0 {
+		t.Fatalf("apply = %d %s %s", code, out, errOut)
+	}
+	first := decodeResult(t, out).Current
+
+	// Stop writes the flag, stops the game and reports stopped.
+	code, out, errOut = runReleaseCmd(t, "", append([]string{"stop"}, baseArgs...)...)
+	if code != 0 || errOut != "" {
+		t.Fatalf("stop = %d out=%s err=%s", code, out, errOut)
+	}
+	validateResultJSON(t, out)
+	stopRes := decodeResult(t, out)
+	if stopRes.Result != release.ResultStopped || !stopRes.Stopped || !stopRes.Changed ||
+		stopRes.Reason != "" || stopRes.Current == nil || stopRes.Current.ID != first.ID {
+		t.Fatalf("stop result = %+v", stopRes)
+	}
+	if _, err := os.Lstat(env.cfg.StoppedFile); err != nil {
+		t.Fatalf("stopped file: %v", err)
+	}
+	if _, running, _ := env.fake.runningReleaseForTest(); running {
+		t.Fatalf("game running after stop")
+	}
+
+	// Status shows the deliberate stop.
+	code, out, errOut = runReleaseCmd(t, "", append([]string{"status"}, baseArgs...)...)
+	if code != 0 || errOut != "" {
+		t.Fatalf("status = %d out=%s err=%s", code, out, errOut)
+	}
+	validateResultJSON(t, out)
+	status := decodeResult(t, out)
+	if status.Result != release.ResultStatus || !status.Stopped ||
+		status.Game == nil || !status.Game.Stopped || status.Game.StoppedError != "" {
+		t.Fatalf("status result = %+v game=%+v", status, status.Game)
+	}
+
+	// Probe detail mentions the deliberate stop.
+	code, out, errOut = runReleaseCmd(t, "", append([]string{"probe"}, baseArgs...)...)
+	if code != 0 || errOut != "" {
+		t.Fatalf("probe = %d %q %q", code, out, errOut)
+	}
+	var probe ops.Probe
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &probe); err != nil {
+		t.Fatalf("probe JSON: %v", err)
+	}
+	if !strings.Contains(probe.Detail, "deliberate stop") {
+		t.Fatalf("probe detail = %q", probe.Detail)
+	}
+
+	// A waiting release waits with reason stopped, even with --force.
+	archive2, _ := env.pack("fedcba9876543", "second", "server-second", "<h1>second</h1>")
+	if code, _, errOut := runReleaseCmd(t, string(archive2), append([]string{"stage"}, baseArgs...)...); code != 0 {
+		t.Fatalf("stage second = %d %s", code, errOut)
+	}
+	for _, args := range [][]string{
+		append([]string{"apply"}, baseArgs...),
+		append(append([]string{"apply"}, baseArgs...), "--force", "--override-hold"),
+	} {
+		code, out, _ = runReleaseCmd(t, "", args...)
+		validateResultJSON(t, out)
+		waiting := decodeResult(t, out)
+		if code != 4 || waiting.Result != release.ResultWaiting || waiting.Reason != release.ReasonStopped ||
+			!waiting.Stopped || waiting.Changed {
+			t.Fatalf("stopped apply %v = %d %+v", args, code, waiting)
+		}
+	}
+	// Rollback and restart are refused with reason stopped (exit 3).
+	for _, verb := range []string{"rollback", "restart"} {
+		code, out, _ = runReleaseCmd(t, "", append([]string{verb}, baseArgs...)...)
+		validateResultJSON(t, out)
+		refused := decodeResult(t, out)
+		if code != 3 || refused.Result != release.ResultRefused || refused.Reason != release.ReasonStopped ||
+			!refused.Stopped || refused.Changed {
+			t.Fatalf("%s while stopped = %d %+v", verb, code, refused)
+		}
+	}
+
+	// Start clears the flag and applies the waiting release.
+	code, out, errOut = runReleaseCmd(t, "", append([]string{"start"}, baseArgs...)...)
+	if code != 0 || errOut != "" {
+		t.Fatalf("start = %d out=%s err=%s", code, out, errOut)
+	}
+	validateResultJSON(t, out)
+	started := decodeResult(t, out)
+	if started.Result != release.ResultApplied || started.Stopped || !started.Changed ||
+		started.Current == nil || started.Current.ID == first.ID ||
+		started.Previous == nil || started.Previous.ID != first.ID {
+		t.Fatalf("start result = %+v", started)
+	}
+	if _, err := os.Lstat(env.cfg.StoppedFile); err == nil {
+		t.Fatalf("stopped file remains after start")
+	}
+	if id, running, _ := env.fake.runningReleaseForTest(); !running || id != started.Current.ID {
+		t.Fatalf("running after start = %s %v", id, running)
+	}
+
+	// Stop again and start without a waiting release brings current back.
+	if code, out, errOut = runReleaseCmd(t, "", append([]string{"stop"}, baseArgs...)...); code != 0 {
+		t.Fatalf("second stop = %d %s %s", code, out, errOut)
+	}
+	code, out, errOut = runReleaseCmd(t, "", append([]string{"start"}, baseArgs...)...)
+	if code != 0 || errOut != "" {
+		t.Fatalf("second start = %d out=%s err=%s", code, out, errOut)
+	}
+	validateResultJSON(t, out)
+	restarted := decodeResult(t, out)
+	if restarted.Result != release.ResultRestarted || restarted.Stopped || !restarted.Changed ||
+		restarted.Current == nil || restarted.Current.ID != started.Current.ID {
+		t.Fatalf("restart via start = %+v", restarted)
+	}
+
+	// Idempotent start and stop exit 0 with changed false.
+	code, out, _ = runReleaseCmd(t, "", append([]string{"start"}, baseArgs...)...)
+	validateResultJSON(t, out)
+	if again := decodeResult(t, out); code != 0 || again.Result != release.ResultRestarted || again.Changed || again.Stopped {
+		t.Fatalf("second start again = %d %+v", code, again)
+	}
+	if code, out, _ = runReleaseCmd(t, "", append([]string{"stop"}, baseArgs...)...); code != 0 {
+		t.Fatalf("stop before idempotent stop = %d", code)
+	}
+	code, out, _ = runReleaseCmd(t, "", append([]string{"stop"}, baseArgs...)...)
+	validateResultJSON(t, out)
+	if again := decodeResult(t, out); code != 0 || again.Result != release.ResultStopped || again.Changed || !again.Stopped {
+		t.Fatalf("second stop again = %d %+v", code, again)
 	}
 }

@@ -32,6 +32,8 @@ type fakeRunner struct {
 	upCheck        func(string)
 	upCalls        []string
 	stopCalls      int
+	stopTimeouts   []time.Duration
+	stopCheck      func()
 	setRestartLog  []string
 	healthyBlocked error
 }
@@ -97,8 +99,15 @@ func (f *fakeRunner) WaitExit(ctx context.Context, containerID string, timeout t
 
 func (f *fakeRunner) Stop(ctx context.Context, timeout time.Duration) error {
 	f.mu.Lock()
+	check := f.stopCheck
+	f.mu.Unlock()
+	if check != nil {
+		check()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stopCalls++
+	f.stopTimeouts = append(f.stopTimeouts, timeout)
 	if f.stopErr != nil {
 		return f.stopErr
 	}
@@ -201,6 +210,9 @@ func writeStatusFile(t *testing.T, cfg *Config, draining, drained bool, active i
 func newTestEnv(t *testing.T, web bool) (*Config, *fakeRunner, *Engine) {
 	t.Helper()
 	base := t.TempDir()
+	oldShutdownFlagDir := ShutdownFlagDir
+	ShutdownFlagDir = filepath.Join(base, "shutdown-flags")
+	t.Cleanup(func() { ShutdownFlagDir = oldShutdownFlagDir })
 	root := filepath.Join(base, "root")
 	statusPath := filepath.Join(base, "run", "status.json")
 	drainPath := filepath.Join(base, "run", "drain")

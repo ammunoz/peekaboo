@@ -4,6 +4,7 @@
 # authorized_keys with restrict,command="/usr/local/sbin/peekaboo-release-gate".
 #
 # Accepted SSH_ORIGINAL_COMMAND values (exactly one space between fields):
+#   deploy <game> <server>    stage and apply a release archive from stdin
 #   stage <game> <server>     reads a release archive from stdin
 #   status <game> <server>
 #   rollback <game> <server>
@@ -26,17 +27,21 @@ case "$cmd" in
 esac
 
 IFS=' ' read -r -a parts <<<"$cmd"
-[ "${#parts[@]}" -eq 3 ] || reject "expected: <stage|status|rollback> <game> <server>"
+[ "${#parts[@]}" -eq 3 ] || reject "expected: <deploy|stage|status|rollback> <game> <server>"
 verb="${parts[0]}"
 game="${parts[1]}"
 server="${parts[2]}"
 
-[[ "$verb" =~ ^(stage|status|rollback)$ ]] || reject "unknown verb"
+[[ "$verb" =~ ^(deploy|stage|status|rollback)$ ]] || reject "unknown verb"
 [[ "$game" =~ ^[a-z][a-z0-9-]{1,31}$ ]] || reject "invalid game id"
 [[ "$server" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || reject "invalid server id"
 
 # Rebuild the argument list from validated fields; never eval SSH_ORIGINAL_COMMAND.
 case "$verb" in
+  deploy)
+    exec sudo -n /usr/local/bin/peekaboo-ctl release stage \
+      --game "$game" --server "$server" --apply
+    ;;
   stage)
     exec sudo -n /usr/local/bin/peekaboo-ctl release stage \
       --game "$game" --server "$server"

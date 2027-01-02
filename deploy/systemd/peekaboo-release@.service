@@ -7,7 +7,8 @@ Type=oneshot
 User=root
 Group=root
 # %i is <game>.<server>.<verb>. Verb is one of tick, apply, apply-force,
-# rollback, restart, restart-force, discard, hold-set, hold-clear.
+# rollback, restart, restart-force, discard, hold-set, hold-clear, boot,
+# shutdown (boot and shutdown are run by peekaboo-release-shutdown@.service).
 ExecStart=/usr/local/bin/peekaboo-ctl release run %i
 # waiting (4) and busy (8) are normal outcomes, not unit failures.
 SuccessExitStatus=4 8

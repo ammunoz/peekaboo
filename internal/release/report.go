@@ -20,6 +20,7 @@ const (
 	ResultIdle             = "idle"
 	ResultStatus           = "status"
 	ResultStarted          = "started"
+	ResultStopped          = "stopped"
 	ResultError            = "error"
 	ResultRefused          = "refused"
 	ResultWaiting          = "waiting"
@@ -35,6 +36,7 @@ const (
 	ReasonUnknownState       = "unknown_state"
 	ReasonDrainUnconfirmed   = "drain_unconfirmed"
 	ReasonHeld               = "held"
+	ReasonStopped            = "stopped"
 	ReasonReleaseWaiting     = "release_waiting"
 	ReasonNoPrevious         = "no_previous"
 	ReasonPreviousIncomplete = "previous_incomplete"
@@ -50,14 +52,16 @@ type Result struct {
 	Current  *ReleaseRef `json:"current"`
 	Previous *ReleaseRef `json:"previous"`
 	Waiting  *ReleaseRef `json:"waiting"`
+	Stopped  bool        `json:"stopped,omitempty"`
 	Game     *GameReport `json:"game,omitempty"`
+	Warnings []Warning   `json:"warnings,omitempty"`
 }
 
 // ExitCode maps the result to the command exit status.
 func (r Result) ExitCode() int {
 	switch r.Result {
 	case ResultStaged, ResultApplied, ResultRolledBack, ResultRestarted,
-		ResultDiscarded, ResultIdle, ResultStatus, ResultStarted:
+		ResultDiscarded, ResultIdle, ResultStatus, ResultStarted, ResultStopped:
 		return 0
 	case ResultRefused:
 		return 3
@@ -80,6 +84,8 @@ func (r Result) ExitCode() int {
 type GameReport struct {
 	Held           bool          `json:"held"`
 	HeldError      string        `json:"held_error,omitempty"`
+	Stopped        bool          `json:"stopped"`
+	StoppedError   string        `json:"stopped_error,omitempty"`
 	Running        *bool         `json:"running,omitempty"`
 	RunningRelease string        `json:"running_release,omitempty"`
 	RestartPolicy  string        `json:"restart_policy,omitempty"`
@@ -106,6 +112,7 @@ func (e *Engine) viewResult(st *State, result, reason, message string, changed *
 		Reason:  reason,
 		Message: message,
 		Changed: changed,
+		Stopped: e.isStopped(),
 	}
 	if st != nil {
 		r.Current = st.Current

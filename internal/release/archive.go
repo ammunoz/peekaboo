@@ -34,6 +34,7 @@ type Manifest struct {
 	Schema   int               `json:"schema"`
 	Commit   string            `json:"commit"`
 	Metadata string            `json:"metadata"`
+	Requires *Requires         `json:"requires,omitempty"`
 	Files    map[string]string `json:"files"`
 }
 
@@ -92,6 +93,12 @@ func ParseManifest(data []byte) (*Manifest, error) {
 				return nil, archiveReject("manifest metadata: %v", err)
 			}
 			m.Metadata = s
+		case "requires":
+			req, err := archiveJSONRequires(dec)
+			if err != nil {
+				return nil, err
+			}
+			m.Requires = req
 		case "files":
 			files, err := archiveJSONFiles(dec)
 			if err != nil {
@@ -427,6 +434,27 @@ func archiveVerifyReadManifest(root *os.Root) (*Manifest, error) {
 		return nil, archiveReject("%s exceeds %d bytes", archiveManifestName, archiveMaxManifestSize)
 	}
 	return ParseManifest(data)
+}
+
+// LoadReleaseManifest reads and strictly parses the release.json of a staged
+// release without verifying the release files.
+func LoadReleaseManifest(cfg *Config, id string) (*Manifest, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("load release manifest: nil config")
+	}
+	if !ValidReleaseID(id) {
+		return nil, fmt.Errorf("load release manifest: invalid id %q", id)
+	}
+	root, err := os.OpenRoot(NewPaths(cfg.Root).Release(id))
+	if err != nil {
+		return nil, fmt.Errorf("load release manifest %s: %w", id, err)
+	}
+	defer root.Close()
+	mf, err := archiveVerifyReadManifest(root)
+	if err != nil {
+		return nil, fmt.Errorf("load release manifest %s: %w", id, err)
+	}
+	return mf, nil
 }
 
 func archiveVerifyManifestRules(cfg *Config, mf *Manifest) error {

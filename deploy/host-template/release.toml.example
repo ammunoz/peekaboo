@@ -6,8 +6,16 @@ server_id = "prod-1"
 root = "/var/lib/peekaboo-releases/my-game.prod-1"
 lock_file = "/var/lib/peekaboo-releases/my-game.prod-1/lock"
 hold_file = "/var/lib/peekaboo-releases/my-game.prod-1/hold"
+# stopped_file = "/var/lib/peekaboo-releases/my-game.prod-1/stopped"  # default: stopped next to hold_file
 keep = 3
 web = true
+
+# Optional read-only check run by `peekaboo-ctl release stage` (including
+# --apply and the gate's `deploy`) when a release archive has `requires`.
+# It is an argv list with an absolute executable, run without a shell from
+# the compose directory, with `--game <game>` appended and a 5 s timeout.
+# Warnings never fail or change a release. See docs/reference/releases.md.
+# warnings_command = ["/usr/bin/docker", "compose", "-f", "/opt/peekaboo/docker-compose.yml", "exec", "-T", "peekaboo", "peekaboo", "release-info"]
 
 [limits]
 archive_bytes = 536870912
@@ -25,6 +33,10 @@ stop_timeout = "15s"
 [compose]
 project = "game-host"
 directory = "/opt/game-host"
+# One-file setup: edit docker-compose.yml in place. For the two-file setup,
+# copy docker-compose.game.example.yml to docker-compose.game.yml, edit it,
+# and use both files in this order instead:
+# files = ["docker-compose.yml", "docker-compose.game.yml"]
 files = ["docker-compose.yml"]
 env_file = ".env"
 service = "game"

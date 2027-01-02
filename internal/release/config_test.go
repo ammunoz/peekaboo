@@ -89,6 +89,9 @@ service = "game"
 	if cfg.LockFile != cfg.Root+"/lock" || cfg.HoldFile != cfg.Root+"/hold" {
 		t.Fatalf("default lock/hold = %q/%q", cfg.LockFile, cfg.HoldFile)
 	}
+	if cfg.StoppedFile != cfg.Root+"/stopped" {
+		t.Fatalf("default stopped = %q", cfg.StoppedFile)
+	}
 	if cfg.Keep != defaultKeep || !cfg.Web {
 		t.Fatalf("default keep/web = %d/%v", cfg.Keep, cfg.Web)
 	}
@@ -162,6 +165,8 @@ func TestParseConfigRejects(t *testing.T) {
 		{"lock relative", replaceOnce(t, baseConfig, `lock_file = "/var/lib/peekaboo-releases/my-game.prod-1/lock"`, `lock_file = "lock"`)},
 		{"hold unclean", replaceOnce(t, baseConfig, `hold_file = "/var/lib/peekaboo-releases/my-game.prod-1/hold"`, `hold_file = "/var/lib/peekaboo-releases//hold"`)},
 		{"hold under dev", replaceOnce(t, baseConfig, `hold_file = "/var/lib/peekaboo-releases/my-game.prod-1/hold"`, `hold_file = "/dev/hold"`)},
+		{"stopped relative", replaceOnce(t, baseConfig, `hold_file = "/var/lib/peekaboo-releases/my-game.prod-1/hold"`, `hold_file = "/var/lib/peekaboo-releases/my-game.prod-1/hold"\nstopped_file = "stopped"`)},
+		{"stopped under dev", replaceOnce(t, baseConfig, `hold_file = "/var/lib/peekaboo-releases/my-game.prod-1/hold"`, `hold_file = "/var/lib/peekaboo-releases/my-game.prod-1/hold"\nstopped_file = "/dev/stopped"`)},
 		{"keep zero", replaceOnce(t, baseConfig, "keep = 3", "keep = 0")},
 		{"keep negative", replaceOnce(t, baseConfig, "keep = 3", "keep = -1")},
 		{"keep too large", replaceOnce(t, baseConfig, "keep = 3", "keep = 51")},

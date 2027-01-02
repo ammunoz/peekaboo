@@ -22,6 +22,7 @@ type PackOptions struct {
 	WebDir    string
 	Commit    string
 	Metadata  string
+	Requires  *Requires
 	Out       io.Writer
 	Gzip      bool
 }
@@ -55,6 +56,10 @@ func Pack(opts PackOptions) error {
 	}
 	if err := archiveValidateMetadata(opts.Metadata); err != nil {
 		return archiveReject("pack: %v", err)
+	}
+	requires, err := normalizeRequires(opts.Requires)
+	if err != nil {
+		return archiveReject("pack: requires: %v", err)
 	}
 
 	entries := make([]packEntry, 0, 16)
@@ -91,6 +96,7 @@ func Pack(opts PackOptions) error {
 		Schema:   archiveSchema,
 		Commit:   commit,
 		Metadata: opts.Metadata,
+		Requires: requires,
 		Files:    files,
 	}
 	manifestData, err := json.Marshal(mf)

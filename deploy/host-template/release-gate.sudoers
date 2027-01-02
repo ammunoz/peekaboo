@@ -7,7 +7,10 @@
 # gate cannot be used to pass files, flags or other subcommands. NOEXEC is not
 # used because release stage/rollback run helpers such as docker and systemctl.
 # !use_pty keeps binary archives on stdin intact over SSH.
+# `deploy` is the one-command gate verb: it runs release stage ... --apply.
+# Existing hosts must add that exact line by hand to /etc/sudoers.d/peekaboo-release-gate.
 Defaults:deploy env_reset, !setenv, !use_pty, secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+deploy ALL=(root) NOPASSWD: /usr/local/bin/peekaboo-ctl release stage --game my-game --server prod-1 --apply
 deploy ALL=(root) NOPASSWD: /usr/local/bin/peekaboo-ctl release stage --game my-game --server prod-1
 deploy ALL=(root) NOPASSWD: /usr/local/bin/peekaboo-ctl release status --game my-game --server prod-1
 deploy ALL=(root) NOPASSWD: /usr/local/bin/peekaboo-ctl release rollback --game my-game --server prod-1
