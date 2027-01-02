@@ -23,24 +23,76 @@ import (
 	"github.com/ammunoz/peekaboo/internal/store"
 )
 
-func runStatusRaw(args ...string) (int, string, string) {
+func runStatusRawCtx(ctx context.Context, args ...string) (int, string, string) {
 	var out, errBuf bytes.Buffer
-	code := serverCmd(context.Background(), append([]string{"status"}, args...), &out, &errBuf)
+	code := serverCmd(ctx, append([]string{"status"}, args...), &out, &errBuf)
 	return code, out.String(), errBuf.String()
+}
+
+func runStatusRaw(args ...string) (int, string, string) {
+	return runStatusRawCtx(context.Background(), args...)
+}
+
+func parseStatusJSON(t *testing.T, args []string, raw string) map[string]any {
+	t.Helper()
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		t.Fatalf("server status %v stdout is not one JSON object: %v: %q", args, err, raw)
+	}
+	return obj
+}
+
+func runStatusJSONCtx(t *testing.T, ctx context.Context, args ...string) (int, map[string]any, string, string) {
+	t.Helper()
+	code, raw, stderr := runStatusRawCtx(ctx, args...)
+	return code, parseStatusJSON(t, args, raw), raw, stderr
 }
 
 func runStatusJSON(t *testing.T, args ...string) (int, map[string]any, string, string) {
 	t.Helper()
-	code, raw, stderr := runStatusRaw(args...)
-	var obj map[string]any
-	dec := json.NewDecoder(strings.NewReader(raw))
-	if err := dec.Decode(&obj); err != nil {
-		t.Fatalf("server status %v stdout is not JSON: %v: %q", args, err, raw)
+	return runStatusJSONCtx(t, context.Background(), args...)
+}
+
+func fastStatusPoll(t *testing.T) {
+	t.Helper()
+	old := serverStatusPollInterval.Swap(int64(5 * time.Millisecond))
+	t.Cleanup(func() { serverStatusPollInterval.Store(old) })
+}
+
+func connectStatusServer(h *hub.Hub, clock *statusClock, build string) {
+	h.Connect("minimal-game", "prod-1", "run-1", "dedicated")
+	h.SetBuild("minimal-game", "prod-1", hub.BuildInfo{
+		AppVersion: "1.2.3", BuildID: build, Engine: "godot",
+	}, "0.4.0", "deadbeef")
+	h.SetInstance("minimal-game", "prod-1", "inst-1", 100, clock.Now().UnixMilli())
+	h.SetDeclared("minimal-game", "prod-1", "sha256:x", "sha256:y", nil)
+	h.Heartbeat("minimal-game", "prod-1", 1)
+}
+
+type statusRun struct {
+	code   int
+	raw    string
+	stderr string
+}
+
+func startStatusRaw(ctx context.Context, args ...string) <-chan statusRun {
+	ch := make(chan statusRun, 1)
+	go func() {
+		code, raw, stderr := runStatusRawCtx(ctx, args...)
+		ch <- statusRun{code: code, raw: raw, stderr: stderr}
+	}()
+	return ch
+}
+
+func awaitStatus(t *testing.T, ch <-chan statusRun) statusRun {
+	t.Helper()
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatal("server status did not return")
+		return statusRun{}
 	}
-	if dec.More() {
-		t.Fatalf("server status %v printed more than one JSON value: %q", args, raw)
-	}
-	return code, obj, raw, stderr
 }
 
 func addStatusServerRow(t *testing.T, db, game, id string) {
@@ -315,6 +367,19 @@ func TestServerStatusUsageErrors(t *testing.T) {
 		{"--game", "minimal-game", "--id", "prod-1", "extra"},
 		{"--game", "minimal-game", "--id", "prod-1", "--json", "--unknown=1"},
 		{"--game", "minimal-game", "--id"},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait"},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait="},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait", ""},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait", "abc"},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait", "0s"},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait=0"},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait=-1s"},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait", "-1s"},
+		{"--game", "minimal-game", "--id", "prod-1", "--build-id"},
+		{"--game", "minimal-game", "--id", "prod-1", "--build-id="},
+		{"--game", "minimal-game", "--id", "prod-1", "--build-id", ""},
+		{"--game", "minimal-game", "--id", "prod-1", "--build-id", "   "},
+		{"--game", "minimal-game", "--id", "prod-1", "--wait", "1s", "--build-id"},
 	}
 	for _, args := range cases {
 		code, raw, stderr := runStatusRaw(args...)
@@ -327,6 +392,249 @@ func TestServerStatusUsageErrors(t *testing.T) {
 		if !strings.Contains(stderr, "usage: peekaboo server status") {
 			t.Fatalf("usage %v stderr = %q", args, stderr)
 		}
+	}
+}
+
+func TestServerStatusWaitSucceedsAfterPolls(t *testing.T) {
+	fastStatusPoll(t)
+	db := filepath.Join(t.TempDir(), "peekaboo.db")
+	addGameCLI(t, db)
+	addStatusServerRow(t, db, "minimal-game", "prod-1")
+	clock := newStatusClock(3_000_000)
+	h := hub.New(hub.WithClock(clock.Now))
+	srv, err := statussock.Listen(db, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	args := []string{
+		"--game", "minimal-game", "--id", "prod-1", "--json",
+		"--wait", "5s", "--build-id", "abc123", "--db", db,
+	}
+	done := startStatusRaw(context.Background(), args...)
+	time.Sleep(30 * time.Millisecond)
+	connectStatusServer(h, clock, "abc123")
+
+	r := awaitStatus(t, done)
+	if r.code != 0 {
+		t.Fatalf("wait exit = %d, want 0: out=%q err=%q", r.code, r.raw, r.stderr)
+	}
+	if r.stderr != "" {
+		t.Fatalf("wait stderr = %q", r.stderr)
+	}
+	obj := parseStatusJSON(t, args, r.raw)
+	assertStatusFields(t, obj)
+	validateAgainstSchema(t, filepath.Join("..", "..", "contracts", "server-status.schema.json"), []byte(strings.TrimSpace(r.raw)))
+	if obj["status"] != "connected" || obj["connected"] != true || obj["build_id"] != "abc123" ||
+		obj["health"] != "ok" || obj["message"] != "" {
+		t.Fatalf("wait success output = %+v", obj)
+	}
+}
+
+func TestServerStatusWaitWrongBuildTimeout(t *testing.T) {
+	fastStatusPoll(t)
+	db := filepath.Join(t.TempDir(), "peekaboo.db")
+	addGameCLI(t, db)
+	addStatusServerRow(t, db, "minimal-game", "prod-1")
+	clock := newStatusClock(4_000_000)
+	h := hub.New(hub.WithClock(clock.Now))
+	srv, err := statussock.Listen(db, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	connectStatusServer(h, clock, "old-build")
+
+	args := []string{
+		"--game", "minimal-game", "--id", "prod-1", "--json",
+		"--wait", "80ms", "--build-id", "new-build", "--db", db,
+	}
+	code, obj, raw, stderr := runStatusJSON(t, args...)
+	if code != 3 {
+		t.Fatalf("wrong build wait exit = %d, want 3: out=%q err=%q", code, raw, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("wrong build wait stderr = %q", stderr)
+	}
+	assertStatusFields(t, obj)
+	validateAgainstSchema(t, filepath.Join("..", "..", "contracts", "server-status.schema.json"), []byte(strings.TrimSpace(raw)))
+	if obj["status"] != "connected" || obj["connected"] != true || obj["registered"] != true ||
+		obj["build_id"] != "old-build" || obj["health"] != "ok" {
+		t.Fatalf("wrong build wait output = %+v", obj)
+	}
+	msg, _ := obj["message"].(string)
+	if !strings.Contains(msg, "old-build") || !strings.Contains(msg, "new-build") {
+		t.Fatalf("wrong build wait message = %q", msg)
+	}
+}
+
+func TestServerStatusWaitServiceDownThenConnected(t *testing.T) {
+	fastStatusPoll(t)
+	db := filepath.Join(t.TempDir(), "peekaboo.db")
+	addGameCLI(t, db)
+	addStatusServerRow(t, db, "minimal-game", "prod-1")
+
+	args := []string{
+		"--game", "minimal-game", "--id", "prod-1", "--json",
+		"--wait", "5s", "--build-id", "abc123", "--db", db,
+	}
+	done := startStatusRaw(context.Background(), args...)
+	time.Sleep(30 * time.Millisecond)
+
+	clock := newStatusClock(5_000_000)
+	h := hub.New(hub.WithClock(clock.Now))
+	connectStatusServer(h, clock, "abc123")
+	srv, err := statussock.Listen(db, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	r := awaitStatus(t, done)
+	if r.code != 0 {
+		t.Fatalf("service down then connected exit = %d, want 0: out=%q err=%q", r.code, r.raw, r.stderr)
+	}
+	obj := parseStatusJSON(t, args, r.raw)
+	assertStatusFields(t, obj)
+	validateAgainstSchema(t, filepath.Join("..", "..", "contracts", "server-status.schema.json"), []byte(strings.TrimSpace(r.raw)))
+	if obj["status"] != "connected" || obj["connected"] != true || obj["build_id"] != "abc123" {
+		t.Fatalf("service down then connected output = %+v", obj)
+	}
+}
+
+func TestServerStatusWaitServiceDownTimeout(t *testing.T) {
+	fastStatusPoll(t)
+	db := filepath.Join(t.TempDir(), "peekaboo.db")
+	addGameCLI(t, db)
+	addStatusServerRow(t, db, "minimal-game", "prod-1")
+
+	code, obj, raw, stderr := runStatusJSON(t, "--game", "minimal-game", "--id", "prod-1", "--json", "--wait", "80ms", "--db", db)
+	if code != 4 {
+		t.Fatalf("service down timeout exit = %d, want 4: out=%q err=%q", code, raw, stderr)
+	}
+	assertStatusFields(t, obj)
+	validateAgainstSchema(t, filepath.Join("..", "..", "contracts", "server-status.schema.json"), []byte(strings.TrimSpace(raw)))
+	if obj["status"] != "service_not_running" || obj["connected"] != false || obj["registered"] != true ||
+		obj["message"] != "service is not running" {
+		t.Fatalf("service down timeout output = %+v", obj)
+	}
+}
+
+func TestServerStatusWaitTimeoutNotConnected(t *testing.T) {
+	fastStatusPoll(t)
+	db := filepath.Join(t.TempDir(), "peekaboo.db")
+	addGameCLI(t, db)
+	addStatusServerRow(t, db, "minimal-game", "prod-1")
+	clock := newStatusClock(6_000_000)
+	h := hub.New(hub.WithClock(clock.Now))
+	srv, err := statussock.Listen(db, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// Never connected: not connected, exit 3.
+	code, obj, raw, _ := runStatusJSON(t, "--game", "minimal-game", "--id", "prod-1", "--json", "--wait", "80ms", "--build-id", "abc123", "--db", db)
+	if code != 3 {
+		t.Fatalf("never connected timeout exit = %d, want 3: out=%q", code, raw)
+	}
+	assertStatusFields(t, obj)
+	validateAgainstSchema(t, filepath.Join("..", "..", "contracts", "server-status.schema.json"), []byte(strings.TrimSpace(raw)))
+	if obj["status"] != "not_connected" || obj["connected"] != false || obj["build_id"] != nil ||
+		obj["message"] != "not connected" {
+		t.Fatalf("never connected timeout output = %+v", obj)
+	}
+
+	// Last known build matches, but the server is disconnected: --build-id only
+	// matches a live connection's reply, so it must time out with exit 3.
+	connectStatusServer(h, clock, "abc123")
+	if err := h.Disconnect("minimal-game", "prod-1", true, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	code, obj, raw, _ = runStatusJSON(t, "--game", "minimal-game", "--id", "prod-1", "--json", "--wait", "80ms", "--build-id", "abc123", "--db", db)
+	if code != 3 {
+		t.Fatalf("disconnected matching build exit = %d, want 3: out=%q", code, raw)
+	}
+	assertStatusFields(t, obj)
+	validateAgainstSchema(t, filepath.Join("..", "..", "contracts", "server-status.schema.json"), []byte(strings.TrimSpace(raw)))
+	if obj["status"] != "not_connected" || obj["connected"] != false || obj["build_id"] != "abc123" ||
+		obj["message"] != "not connected" {
+		t.Fatalf("disconnected matching build output = %+v", obj)
+	}
+}
+
+func TestServerStatusOneShotBuildIDFilter(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "peekaboo.db")
+	addGameCLI(t, db)
+	addStatusServerRow(t, db, "minimal-game", "prod-1")
+	clock := newStatusClock(7_000_000)
+	h := hub.New(hub.WithClock(clock.Now))
+	srv, err := statussock.Listen(db, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	connectStatusServer(h, clock, "old-build")
+
+	code, obj, raw, stderr := runStatusJSON(t, "--game", "minimal-game", "--id", "prod-1", "--json", "--build-id", "new-build", "--db", db)
+	if code != 3 {
+		t.Fatalf("one-shot wrong build exit = %d, want 3: out=%q err=%q", code, raw, stderr)
+	}
+	assertStatusFields(t, obj)
+	validateAgainstSchema(t, filepath.Join("..", "..", "contracts", "server-status.schema.json"), []byte(strings.TrimSpace(raw)))
+	if obj["status"] != "connected" || obj["connected"] != true || obj["registered"] != true ||
+		obj["build_id"] != "old-build" || obj["health"] != "ok" {
+		t.Fatalf("one-shot wrong build output = %+v", obj)
+	}
+	msg, _ := obj["message"].(string)
+	if !strings.Contains(msg, "old-build") || !strings.Contains(msg, "new-build") {
+		t.Fatalf("one-shot wrong build message = %q", msg)
+	}
+
+	code, plain, stderr := runStatusRaw("--game", "minimal-game", "--id", "prod-1", "--build-id", "new-build", "--db", db)
+	if code != 3 || !strings.Contains(plain, "connected: build_id old-build health ok") ||
+		!strings.Contains(plain, "does not match") || stderr != "" {
+		t.Fatalf("one-shot wrong build plain: code=%d out=%q err=%q", code, plain, stderr)
+	}
+
+	code, obj, raw, _ = runStatusJSON(t, "--game", "minimal-game", "--id", "prod-1", "--json", "--build-id", "old-build", "--db", db)
+	if code != 0 || obj["status"] != "connected" || obj["connected"] != true ||
+		obj["build_id"] != "old-build" || obj["message"] != "" {
+		t.Fatalf("one-shot matching build: code=%d out=%q obj=%+v", code, raw, obj)
+	}
+}
+
+func TestServerStatusWaitCancelledPrintsNoJSON(t *testing.T) {
+	fastStatusPoll(t)
+	db := filepath.Join(t.TempDir(), "peekaboo.db")
+	addGameCLI(t, db)
+	addStatusServerRow(t, db, "minimal-game", "prod-1")
+	clock := newStatusClock(8_000_000)
+	h := hub.New(hub.WithClock(clock.Now))
+	srv, err := statussock.Listen(db, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startStatusRaw(ctx, "--game", "minimal-game", "--id", "prod-1", "--json", "--wait", "5s", "--db", db)
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	r := awaitStatus(t, done)
+	if r.code != 1 {
+		t.Fatalf("cancelled wait exit = %d, want 1: out=%q err=%q", r.code, r.raw, r.stderr)
+	}
+	if r.raw != "" {
+		t.Fatalf("cancelled wait printed stdout %q", r.raw)
+	}
+
+	already, cancelAlready := context.WithCancel(context.Background())
+	cancelAlready()
+	code, raw, _ := runStatusRawCtx(already, "--game", "minimal-game", "--id", "prod-1", "--json", "--wait", "5s", "--db", db)
+	if code != 1 || raw != "" {
+		t.Fatalf("pre-cancelled wait: code=%d out=%q", code, raw)
 	}
 }
 

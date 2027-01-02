@@ -367,3 +367,13 @@ func (s *Store) ListAuditRows(ctx context.Context, f AuditFilter) ([]AuditRow, e
 	}
 	return out, nil
 }
+
+// EarliestRunStart returns the earliest run start time for a game.
+func (s *Store) EarliestRunStart(ctx context.Context, gameID string) (int64, bool, error) {
+	var oldest sql.NullInt64
+	if err := s.reader.QueryRowContext(ctx,
+		`SELECT MIN(started_at) FROM runs WHERE game_id = ?`, gameID).Scan(&oldest); err != nil {
+		return 0, false, fmt.Errorf("store: earliest run: %w", err)
+	}
+	return oldest.Int64, oldest.Valid, nil
+}

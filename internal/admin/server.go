@@ -61,6 +61,7 @@ type Config struct {
 	Grants            config.Grants
 	UI                fs.FS
 	Now               func() time.Time
+	RawDays           int
 	Heartbeat         time.Duration
 	SampleEvery       time.Duration
 	Logger            *slog.Logger
@@ -110,6 +111,7 @@ type Server struct {
 	ops              *ops.Manager
 	updateStatusPath string
 	backupHookPath   string
+	rawDays          int
 }
 
 // New creates an admin server and starts its history sampler.
@@ -136,6 +138,10 @@ func New(cfg Config) *Server {
 	if _, err := rand.Read(secret); err != nil {
 		panic("admin: crypto/rand failed: " + err.Error())
 	}
+	rawDays := cfg.RawDays
+	if rawDays <= 0 {
+		rawDays = 90
+	}
 	updateStatusPath := cfg.UpdateStatusPath
 	if updateStatusPath == "" {
 		updateStatusPath = DefaultUpdateStatusPath
@@ -161,6 +167,7 @@ func New(cfg Config) *Server {
 		now:              cfg.Now,
 		heartbeat:        cfg.Heartbeat,
 		sampleEvery:      cfg.SampleEvery,
+		rawDays:          rawDays,
 		logger:           cfg.Logger,
 		secret:           secret,
 		updateStatusPath: updateStatusPath,

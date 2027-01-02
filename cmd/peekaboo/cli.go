@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -108,7 +110,7 @@ func gameCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-const serverUsage = "usage: peekaboo server add --game GAME --id ID --kind dedicated|client [--if-missing] [--key-out PATH] [--config PATH] [--db PATH]\n       peekaboo server rotate-key --game GAME --id ID [--key-out PATH] [--config PATH] [--db PATH]\n       peekaboo server status --game GAME --id ID [--json] [--config PATH] [--db PATH]"
+const serverUsage = "usage: peekaboo server add --game GAME --id ID --kind dedicated|client [--if-missing] [--key-out PATH] [--config PATH] [--db PATH]\n       peekaboo server rotate-key --game GAME --id ID [--key-out PATH] [--config PATH] [--db PATH]\n       peekaboo server status --game GAME --id ID [--json] [--wait DURATION] [--build-id ID] [--config PATH] [--db PATH]"
 
 func serverCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -445,13 +447,72 @@ func nullableString(s string) *string {
 	return &s
 }
 
+// serverStatusPollInterval is the delay between server status polls while
+// waiting. Tests replace it with a short value.
+var serverStatusPollInterval atomic.Int64
+
+// pollServerStatus reads one server status snapshot from the open store and
+// the status socket. It returns the result, a status name (connected,
+// not_connected, service_not_running or error) and a message.
+func pollServerStatus(ctx context.Context, st *store.Store, dbPath, game, id string) (serverStatusResult, string, string) {
+	result := serverStatusResult{Status: "error"}
+	srv, err := st.GetServer(ctx, game, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return result, "not_connected", "server is not registered"
+		}
+		return result, "error", err.Error()
+	}
+	result.Registered = true
+	if srv.LastSeenAt != nil {
+		v := *srv.LastSeenAt
+		result.LastSeenAt = &v
+	}
+
+	reply, err := statussock.Query(dbPath, game, id)
+	if err != nil {
+		if errors.Is(err, statussock.ErrPathTooLong) ||
+			errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			return result, "service_not_running", "service is not running"
+		}
+		return result, "error", err.Error()
+	}
+	if reply.Known {
+		result.Health = reply.Health
+		result.GameVersion = nullableString(reply.GameVersion)
+		result.BuildID = nullableString(reply.BuildID)
+		result.AddonVersion = nullableString(reply.AddonVersion)
+		result.AddonCommit = nullableString(reply.AddonCommit)
+		if reply.LastSeen > 0 && (result.LastSeenAt == nil || reply.LastSeen > *result.LastSeenAt) {
+			v := reply.LastSeen
+			result.LastSeenAt = &v
+		}
+	}
+	liveHealth := reply.Health == "starting" || reply.Health == "ok" || reply.Health == "degraded"
+	if reply.Known && reply.Connected && reply.HelloReceived && liveHealth {
+		return result, "connected", ""
+	}
+	reason := "not connected"
+	switch {
+	case !reply.Known || !reply.Connected:
+		reason = "not connected"
+	case !reply.HelloReceived:
+		reason = "no hello yet"
+	case reply.Health == "unresponsive":
+		reason = "unresponsive"
+	case !liveHealth:
+		reason = "health " + reply.Health
+	}
+	return result, "not_connected", reason
+}
+
 func serverStatusCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	const usage = "usage: peekaboo server status --game GAME --id ID [--json] [--config PATH] [--db PATH]"
-	var game, id, configPath, dbOverride string
-	var jsonOut bool
+	const usage = "usage: peekaboo server status --game GAME --id ID [--json] [--wait DURATION] [--build-id ID] [--config PATH] [--db PATH]"
+	var game, id, configPath, dbOverride, waitRaw, buildID string
+	var jsonOut, waitSet, buildIDSet bool
 	var positional []string
 	valueFlag := func(a string) (name, value string, ok bool) {
-		for _, f := range []string{"--game", "-game", "--id", "-id", "--config", "-config", "--db", "-db"} {
+		for _, f := range []string{"--game", "-game", "--id", "-id", "--wait", "-wait", "--build-id", "-build-id", "--config", "-config", "--db", "-db"} {
 			if a == f {
 				return strings.TrimLeft(f, "-"), "", true
 			}
@@ -485,6 +546,12 @@ func serverStatusCmd(ctx context.Context, args []string, stdout, stderr io.Write
 				game = value
 			case "id":
 				id = value
+			case "wait":
+				waitRaw = value
+				waitSet = true
+			case "build-id":
+				buildID = value
+				buildIDSet = true
 			case "config":
 				configPath = value
 			case "db":
@@ -503,6 +570,22 @@ func serverStatusCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
+	var wait time.Duration
+	if waitSet {
+		d, err := time.ParseDuration(waitRaw)
+		if err != nil || d <= 0 {
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		wait = d
+	}
+	if buildIDSet && strings.TrimSpace(buildID) == "" {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	result := serverStatusResult{Status: "error"}
 	finish := func(status string, code int, message string) int {
@@ -518,11 +601,16 @@ func serverStatusCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		switch status {
 		case "connected":
+			var line string
 			if result.BuildID != nil {
-				fmt.Fprintf(stdout, "connected: build_id %s health %s\n", *result.BuildID, result.Health)
+				line = fmt.Sprintf("connected: build_id %s health %s", *result.BuildID, result.Health)
 			} else {
-				fmt.Fprintf(stdout, "connected: health %s\n", result.Health)
+				line = fmt.Sprintf("connected: health %s", result.Health)
 			}
+			if message != "" {
+				line += ": " + message
+			}
+			fmt.Fprintln(stdout, line)
 		case "not_connected":
 			if message == "not connected" || message == "" {
 				fmt.Fprintln(stdout, "not connected")
@@ -550,54 +638,68 @@ func serverStatusCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		return finish("error", 1, err.Error())
 	}
 	defer st.Close()
-	srv, err := st.GetServer(ctx, game, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return finish("not_connected", 3, "server is not registered")
-		}
-		return finish("error", 1, err.Error())
-	}
-	result.Registered = true
-	if srv.LastSeenAt != nil {
-		v := *srv.LastSeenAt
-		result.LastSeenAt = &v
-	}
 
-	reply, err := statussock.Query(dbPath, game, id)
-	if err != nil {
-		if errors.Is(err, statussock.ErrPathTooLong) ||
-			errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
-			return finish("service_not_running", 4, "service is not running")
+	waiting := waitSet
+	var deadline time.Time
+	if waiting {
+		deadline = time.Now().Add(wait)
+	}
+	for {
+		if ctx.Err() != nil {
+			return 1
 		}
-		return finish("error", 1, err.Error())
-	}
-	if reply.Known {
-		result.Health = reply.Health
-		result.GameVersion = nullableString(reply.GameVersion)
-		result.BuildID = nullableString(reply.BuildID)
-		result.AddonVersion = nullableString(reply.AddonVersion)
-		result.AddonCommit = nullableString(reply.AddonCommit)
-		if reply.LastSeen > 0 && (result.LastSeenAt == nil || reply.LastSeen > *result.LastSeenAt) {
-			v := reply.LastSeen
-			result.LastSeenAt = &v
+		pollResult, pollStatus, pollMessage := pollServerStatus(ctx, st, dbPath, game, id)
+		if ctx.Err() != nil {
+			return 1
+		}
+		result = pollResult
+		status := pollStatus
+		code := 0
+		message := pollMessage
+		switch pollStatus {
+		case "error":
+			return finish("error", 1, pollMessage)
+		case "service_not_running":
+			code = 4
+		case "not_connected":
+			code = 3
+		case "connected":
+			if buildID == "" {
+				return finish("connected", 0, "")
+			}
+			if result.BuildID != nil && *result.BuildID == buildID {
+				return finish("connected", 0, "")
+			}
+			got := "unknown"
+			if result.BuildID != nil {
+				got = *result.BuildID
+			}
+			code = 3
+			message = fmt.Sprintf("connected build %q does not match --build-id %q", got, buildID)
+		}
+		if !waiting {
+			return finish(status, code, message)
+		}
+		if !time.Now().Before(deadline) {
+			return finish(status, code, message)
+		}
+		sleep := time.Duration(serverStatusPollInterval.Load())
+		if sleep <= 0 {
+			sleep = time.Second
+		}
+		if remaining := time.Until(deadline); remaining < sleep {
+			sleep = remaining
+		}
+		if sleep > 0 {
+			timer := time.NewTimer(sleep)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 1
+			case <-timer.C:
+			}
 		}
 	}
-	liveHealth := reply.Health == "starting" || reply.Health == "ok" || reply.Health == "degraded"
-	if reply.Known && reply.Connected && reply.HelloReceived && liveHealth {
-		return finish("connected", 0, "")
-	}
-	reason := "not connected"
-	switch {
-	case !reply.Known || !reply.Connected:
-		reason = "not connected"
-	case !reply.HelloReceived:
-		reason = "no hello yet"
-	case reply.Health == "unresponsive":
-		reason = "unresponsive"
-	case !liveHealth:
-		reason = "health " + reply.Health
-	}
-	return finish("not_connected", 3, reason)
 }
 
 func manifestCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {

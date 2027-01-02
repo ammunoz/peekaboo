@@ -394,11 +394,27 @@ func (s *Server) addManifestReleases(ctx context.Context, gameID string, spec ra
 	}
 }
 
+func (s *Server) releaseUseAgg(ctx context.Context, gameID string, spec rangeSpec) (bool, error) {
+	if !spec.All {
+		return rawOrAgg(spec, s.rawDays), nil
+	}
+	oldest, ok, err := s.st.EarliestRunStart(ctx, gameID)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	return s.nowMS()-oldest > int64(s.rawDays)*24*60*60*1000, nil
+}
+
 func (s *Server) releaseList(ctx context.Context, gameID, serverID string, spec rangeSpec, nowMS int64, game *store.Game) ([]*releaseAcc, string, error) {
-	useAgg := rawOrAgg(spec, 90)
-	var accs map[string]*releaseAcc
-	var err error
+	useAgg, err := s.releaseUseAgg(ctx, gameID, spec)
+	if err != nil {
+		return nil, "raw", err
+	}
 	source := "raw"
+	var accs map[string]*releaseAcc
 	if useAgg {
 		source = "aggregate"
 		accs, err = s.collectReleasesAgg(ctx, gameID, serverID, spec, nowMS)
@@ -504,7 +520,7 @@ func (s *Server) handleReleaseCompare(w http.ResponseWriter, r *http.Request) {
 		a.appVersion = releaseAppVersion(rel)
 		return a
 	}
-	useAgg := rawOrAgg(spec, 90)
+	useAgg := source == "aggregate"
 	relAcc, baseAcc := getAcc(release), getAcc(baseline)
 
 	detail := func(rel string) map[string]any {

@@ -251,6 +251,7 @@ func serveCmd(ctx context.Context, args []string, stderr io.Writer) int {
 		DevLogin:          devLogin,
 		Grants:            grants,
 		Logger:            logger,
+		RawDays:           cfg.Retention.RawDays,
 		Commands:          cmdMgr,
 		Ops:               opsMgr,
 	}

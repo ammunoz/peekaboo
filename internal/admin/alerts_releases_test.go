@@ -313,6 +313,21 @@ func TestReleasesAndCompare(t *testing.T) {
 	if code != 200 || out["source"] != "raw" {
 		t.Fatalf("releases = %d %v", code, out)
 	}
+	// range=all uses raw data while every run is inside the retention window.
+	code, allOut := getJSON(hs, "/api/v1/games/"+gameA+"/releases?range=all", "viewer")
+	if code != 200 || allOut["source"] != "raw" {
+		t.Fatalf("releases range=all = %d %v, want raw", code, allOut)
+	}
+	allFound := false
+	for _, r := range allOut["releases"].([]any) {
+		rm := r.(map[string]any)
+		if rm["release"] == "1.0.0+b2" && rm["server_runs"].(float64) != 0 {
+			allFound = true
+		}
+	}
+	if !allFound {
+		t.Fatalf("range=all is missing live release runs: %v", allOut["releases"])
+	}
 	rels := out["releases"].([]any)
 	byRel := map[string]map[string]any{}
 	for _, r := range rels {
@@ -423,4 +438,17 @@ func TestReleasesAndCompare(t *testing.T) {
 			t.Fatalf("plain compare missing core key %s: %v", k, plainRel)
 		}
 	}
+	// Once the earliest run is older than the raw window, range=all uses aggregates.
+	oldStart := now.Add(-200 * 24 * time.Hour).UnixMilli()
+	if err := st.UpsertRun(ctx, store.Run{
+		GameID: gameB, ServerID: "client", RunID: "old", Kind: "client",
+		AppVersion: "0.9.0", BuildID: "b0", StartedAt: oldStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, aggOut := getJSON(hs, "/api/v1/games/"+gameB+"/releases?range=all", "plain")
+	if code != 200 || aggOut["source"] != "aggregate" {
+		t.Fatalf("old range=all = %d %v, want aggregate", code, aggOut)
+	}
+
 }
