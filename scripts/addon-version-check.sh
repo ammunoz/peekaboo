@@ -3,6 +3,7 @@
 #
 # - plugin.cfg and core/wire.gd must declare the same version.
 # - addons/peekaboo/LICENSE must be identical to the root LICENSE.
+# - Every addon .gd script must have a tracked sibling .uid file.
 # - If addons/peekaboo differs from the newest v* tag, the addon version must
 #   differ from that tag's base version (the tag without a leading v and
 #   without a -suffix). With no tags the version check passes.
@@ -38,6 +39,27 @@ if ! cmp -s "$root_license" "$license"; then
   echo "error: addons/peekaboo/LICENSE differs from the root LICENSE" >&2
   exit 1
 fi
+
+# Every addon script ships with its Godot .uid file so projects keep stable ids.
+while IFS= read -r -d '' gd; do
+  uid="${gd}.uid"
+  rel="${uid#"$root/"}"
+  if [ ! -f "$uid" ]; then
+    echo "error: $rel is missing; generate it with Godot and commit it" >&2
+    exit 1
+  fi
+  if ! git -C "$root" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
+    echo "error: $rel is not tracked by git" >&2
+    exit 1
+  fi
+done < <(find "$root/addons/peekaboo" -type f -name '*.gd' -print0)
+
+# And no .uid may be left behind without its script.
+while IFS= read -r -d '' uid; do
+  [ -f "${uid%.uid}" ] && continue
+  echo "error: ${uid#"$root/"} has no matching .gd script" >&2
+  exit 1
+done < <(find "$root/addons/peekaboo" -type f -name '*.uid' -print0)
 
 tag="$(git -C "$root" tag --list 'v*' --sort=-v:refname 2>/dev/null |
   grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' |

@@ -18,6 +18,7 @@ cp "$ROOT/LICENSE" "$repo/LICENSE"
 cp "$ROOT/LICENSE" "$repo/addons/peekaboo/LICENSE"
 cp "$ROOT/addons/peekaboo/plugin.cfg" "$repo/addons/peekaboo/"
 cp "$ROOT/addons/peekaboo/core/wire.gd" "$repo/addons/peekaboo/core/"
+printf 'uid://test-wire\n' >"$repo/addons/peekaboo/core/wire.gd.uid"
 
 git init -q "$repo"
 git -C "$repo" config user.name test
@@ -53,6 +54,22 @@ printf 'not the license\n' >> "$repo/addons/peekaboo/LICENSE"
 check fail "fails when the addon LICENSE differs"
 cp "$ROOT/LICENSE" "$repo/addons/peekaboo/LICENSE"
 check pass "passes when the addon LICENSE matches"
+
+# A script without its .uid file fails.
+mv "$repo/addons/peekaboo/core/wire.gd.uid" "$repo/addons/peekaboo/core/wire.gd.uid.bak"
+check fail "fails when a script has no .uid file"
+mv "$repo/addons/peekaboo/core/wire.gd.uid.bak" "$repo/addons/peekaboo/core/wire.gd.uid"
+
+# An orphaned .uid file fails.
+printf 'uid://orphan\n' >"$repo/addons/peekaboo/core/orphan.gd.uid"
+check fail "fails when a .uid file has no script"
+rm -f "$repo/addons/peekaboo/core/orphan.gd.uid"
+
+# A .uid file that is not tracked fails.
+git -C "$repo" rm -q --cached addons/peekaboo/core/wire.gd.uid
+check fail "fails when a .uid file is not tracked"
+git -C "$repo" add addons/peekaboo/core/wire.gd.uid
+check pass "passes when the .uid file is tracked"
 
 # Tag the current tree: no diff, so the same version passes.
 git -C "$repo" tag "v$version"

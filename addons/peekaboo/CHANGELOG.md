@@ -3,6 +3,14 @@
 The version matches `plugin.cfg` and `core/wire.gd`; release tags are `vX.Y.Z`.
 Each entry states which Peekaboo service version it needs.
 
+## 0.3.1
+
+No service changes needed; works with any 0.3.x service.
+
+- Ships Godot `.uid` files for every addon script, so projects keep the same script ids across
+  machines and releases instead of generating their own.
+- Minimum Godot version remains 4.5.
+
 ## 0.3.0
 
 Needs the upgraded Peekaboo service that accepts `device_snapshot`. Older services reject that
